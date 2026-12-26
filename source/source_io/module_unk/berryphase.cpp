@@ -1,3 +1,4 @@
+#include "berry_strings.h"
 #include "berryphase.h"
 
 #include "source_base/module_external/lapack_connector.h"
@@ -370,9 +371,18 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
         }
     }
 
+    bool local = false;
+#if defined(__LCAO) && defined(__MPI)
+    if (paraV && psi_in && PARAM.inp.basis_type == "lcao")
+    {
+        local = berry_local::evaluate(ucell, *paraV, *psi_in, kv, lcao_method, paraV->desc[2],
+                                      nbands, PARAM.inp.nspin, k_index, nppstr-1, phik);
+        if (!local && ModuleBase::cpu_scf_mode("on")) { std::printf("CPU_BERRY distributed=1\n"); }
+    }
+#endif
     for (int istring = 0; istring < total_string; istring++)
     {
-        phik[istring] = stringPhase(ucell,istring, nbands, npwx, psi_in, rhopw, wfcpw, kv);
+        if (!local) { phik[istring] = stringPhase(ucell,istring, nbands, npwx, psi_in, rhopw, wfcpw, kv); }
         // transfer phase to complex number
         cphik[istring] = std::complex<double>(cos(phik[istring]), sin(phik[istring]));
         cave = cave + std::complex<double>(wistring[istring], 0.0) * cphik[istring];
