@@ -1,4 +1,7 @@
+#include "source_base/cpu_scf.h"
 #include "record_adj.h"
+#include <algorithm>
+#include <cstdio>
 #include "source_base/timer.h"
 #include "source_cell/module_neighbor/sltk_grid_driver.h"
 
@@ -68,6 +71,108 @@ static bool is_adjacent(const UnitCell& ucell,
     return false;
 }
 
+namespace
+{
+using Records = std::vector<std::array<int, 5>>;
+
+// The local row and column maps are independent. Count each atom once,
+// including atoms for which this rank owns no rows or no columns.
+void single_pass(Record_adj& result, const UnitCell& cell, const Grid_Driver& grid,
+                 Parallel_Orbitals& pv, const std::vector<double>& cutoff,
+                 const int npol, const bool gamma_only)
+{
+    const int n = cell.nat;
+    std::vector<int> rows(n, 0);
+    std::vector<int> cols(n, 0);
+    std::vector<double> beta(cell.ntype);
+    for (int t = 0; t < cell.ntype; ++t) { beta[t] = cell.infoNL->get_rcut_max(t); }
+    for (int i = 0; !gamma_only && i < n; ++i)
+    {
+        const int type = cell.iat2it[i];
+        const int first = cell.itiaiw2iwt(type, cell.iat2ia[i], 0);
+        for (int k = first; k < first + cell.atoms[type].nw * npol; ++k)
+        {
+            rows[i] += pv.global2local_row(k) >= 0;
+            cols[i] += pv.global2local_col(k) >= 0;
+        }
+    }
+
+    std::vector<Records> ordered(n);
+    result.na_proc = n;
+    result.na_each.resize(n);
+    result.info_offset.resize(n);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+    for (int i = 0; i < n; ++i)
+    {
+        const int type = cell.iat2it[i];
+        const int atom = cell.iat2ia[i];
+        const auto& origin = cell.atoms[type].tau[atom];
+        AdjacentAtomInfo list;
+        if (i == n - 1)
+        {
+            // The original serial count leaves the default view on the final atom.
+            grid.Find_atom(cell, type, atom);
+            list = grid.getAdjacentInfo();
+        }
+        else
+        {
+            grid.Find_atom(cell, type, atom, &list);
+        }
+        auto& images = ordered[i];
+        images.reserve(list.adj_num+1);
+        std::vector<int> centers;
+        centers.reserve(list.adj_num+1);
+        // For every candidate j, the first leg i--beta is identical.
+        for (int k = 0; k <= list.adj_num; ++k)
+        {
+            const double distance = (list.adjacent_tau[k] - origin).norm() * cell.lat0;
+            if (distance < cutoff[type] + beta[list.ntype[k]]) { centers.push_back(k); }
+        }
+        int columns = 0;
+        for (int j = 0; j <= list.adj_num; ++j)
+        {
+            const int t = list.ntype[j];
+            const auto& target = list.adjacent_tau[j];
+            const double distance = (target - origin).norm() * cell.lat0;
+            if (!(distance < cutoff[type] + cutoff[t]))
+            {
+                const auto reaches = [&](int k) {
+                    const double leg = (list.adjacent_tau[k] - target).norm() * cell.lat0;
+                    return leg < cutoff[t] + beta[list.ntype[k]];
+                };
+                if (!std::any_of(centers.begin(), centers.end(), reaches)) { continue; }
+            }
+            const auto& shift = list.box[j];
+            images.push_back({{shift.x, shift.y, shift.z, t, list.natom[j]}});
+            columns += cols[cell.itia2iat(t, list.natom[j])];
+        }
+        result.na_each[i] = static_cast<int>(images.size());
+        if (!gamma_only)
+        {
+            pv.nlocdim[i] = rows[i] * columns;
+        }
+    }
+    int count = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        result.info_offset[i] = count;
+        count += result.na_each[i];
+        if (!gamma_only)
+        {
+            pv.nlocstart[i] = pv.nnr;
+            pv.nnr += pv.nlocdim[i];
+        }
+    }
+    result.info.resize(count);
+    for (int i = 0; i < n; ++i)
+    {
+        std::copy(ordered[i].begin(), ordered[i].end(), result.info.begin()+result.info_offset[i]);
+    }
+}
+} // namespace
+
 //--------------------------------------------
 // This will record the orbitals according to
 // HPSEPS's 2D block division.
@@ -93,11 +198,18 @@ void Record_adj::for_2d(const UnitCell& ucell,
         pv.nnr = 0;
     }
 
-    this->count_adjacent(ucell, grid_d, pv, gamma_only, npol, orb_cutoff);
-
-    this->allocate_info();
-
-    this->fill_info(ucell, grid_d, orb_cutoff);
+    if (ModuleBase::cpu_scf_mode("on"))
+    {
+        single_pass(*this, ucell, grid_d, pv, orb_cutoff, npol, gamma_only);
+        std::printf("CPU_ADJ atoms=%d images=%zu npol=%d gamma=%d local=%d\n",
+                    na_proc, info.size(), npol, int(gamma_only), pv.nnr);
+    }
+    else
+    {
+        this->count_adjacent(ucell, grid_d, pv, gamma_only, npol, orb_cutoff);
+        this->allocate_info();
+        this->fill_info(ucell, grid_d, orb_cutoff);
+    }
 
     ModuleBase::timer::end("Record_adj", "for_2d");
 }
