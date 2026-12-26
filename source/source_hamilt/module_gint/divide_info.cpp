@@ -55,7 +55,18 @@ struct DivideInfo::Exchange
     int rank = 0;
     int step = 0;
     int count = 0;
-    std::vector<double> local;
+    std::vector<std::vector<double>> channels;
+    double* channel(int slot)
+    {
+        // Moving a vector of vectors preserves the allocated inner buffers.
+        if (slot >= static_cast<int>(channels.size()))
+        {
+            channels.resize(slot + 1);
+        }
+        auto& values = channels[slot];
+        values.resize(grid_boxes[rank].volume());
+        return values.data();
+    }
     std::vector<double> wire;
     int fields = 0;
     int densities = 0;
@@ -169,33 +180,46 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     nbz_new_ = mine.length(2);
     localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
                                                       nbx_new_, nby_new_, nbz_new_, unitcell_info_);
-    ex->local.resize(localcell_info_->get_mgrids_num());
+    ex->channel(0);
     exchange_ = std::move(ex);
     is_redivided_ = true;
     return true;
 }
 
-const double* DivideInfo::import_field(const double* fft) const
+const double* DivideInfo::import_field(const double* fft, int slot) const
 {
     auto& e = *exchange_;
-    e.redistribute(fft, e.local.data(), false);
+    double* target = e.channel(slot);
+    e.redistribute(fft, target, false);
     ++e.fields;
-    return e.local.data();
+    return target;
 }
 
-double* DivideInfo::begin_density() const
+std::vector<const double*> DivideInfo::import_fields(const std::vector<const double*>& fft, int first) const
+{
+    std::vector<const double*> views;
+    views.reserve(fft.size());
+    for (const auto* component : fft)
+    {
+        views.push_back(import_field(component, first++));
+    }
+    return views;
+}
+
+double* DivideInfo::begin_density(int slot) const
 {
     auto& e = *exchange_;
     const auto start = SlabClock::now();
-    std::fill(e.local.begin(), e.local.end(), 0.0);
+    double* target = e.channel(slot);
+    std::fill_n(target, e.grid_boxes[e.rank].volume(), 0.0);
     e.copy_time += elapsed_since(start);
-    return e.local.data();
+    return target;
 }
 
-void DivideInfo::export_density(double* fft) const
+void DivideInfo::export_density(double* fft, int slot) const
 {
     auto& e = *exchange_;
-    e.redistribute(e.local.data(), fft, true);
+    e.redistribute(e.channel(slot), fft, true);
     ++e.densities;
 }
 #endif

@@ -25,9 +25,12 @@ class DivideInfo
 
 #ifdef __MPI
     bool balance_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step);
-    const double* import_field(const double* fft) const;
-    double* begin_density() const;
-    void export_density(double* fft) const;
+    // Slots belong to a single synchronous grid call, one per live field.
+    const double* import_field(const double* fft, int slot) const;
+    std::vector<const double*> import_fields(const std::vector<const double*>& fft, int first) const;
+    double* begin_density(int slot) const;
+    void export_density(double* fft, int slot) const;
+    int fft_points() const { return unitcell_info_->get_nmx() * unitcell_info_->get_nmy() * fft_planes(); }
     int fft_planes() const { return nbz_old_ * unitcell_info_->get_bgrid_info()->get_nmz(); }
     // After balancing, the owner of a working box need not be its FFT owner.
     // Validate the source slab that import_field and export_density access.
