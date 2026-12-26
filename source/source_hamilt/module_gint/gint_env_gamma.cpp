@@ -22,7 +22,8 @@ void Gint_env_gamma::cal_env_band(const int iband)
     ModuleBase::TITLE("Gint", "cal_gint_env");
     ModuleBase::timer::start("Gint", "cal_gint_env");
     ModuleBase::GlobalFunc::ZEROS(rho_, gint_info_->get_local_mgrid_num());
-    const double* wfc_gint_band = &wfc_gint_[iband * gint_info_->get_lgd()];
+    const double* wfc_gint_band = wfc_gint_.empty() ? nullptr
+        : wfc_gint_.data() + iband * gint_info_->get_lgd();
 #pragma omp parallel
     {
         PhiOperator phi_op;

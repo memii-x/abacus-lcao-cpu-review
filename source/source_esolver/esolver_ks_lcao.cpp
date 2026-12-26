@@ -1,6 +1,6 @@
 #include "source_base/parallel_reduce.h"
 #ifdef __MPI
-#include "source_base/module_parallel/para_world.h"
+#include "lcao_grid.h"
 #endif
 #include "source_hamilt/module_xc/xc_functional.h"
 #include <cstdio>
@@ -158,18 +158,7 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell& ucell, const int istep)
     const auto& input = *this->inp_;
     if (input.calculation == "scf" && input.esolver_type == "ksdft")
     {
-        // LCAO diagonalization pools do not own the charge FFT. Use the
-        // actual charge layout after input normalization. Occupations, U,
-        // stress, SOC and optional outputs retain their usual readers.
-        const auto& pw = *this->pw_rho;
-#ifdef __MPI
-        const auto world = Parallel::ParaWorld::make_mpi("grid", MPI_COMM_WORLD);
-        const bool fft_owner = pw.poolrank == world.rank() && pw.poolnproc == world.size()
-                               && pw.nrxx == this->chr.nrxx;
-#else
-        const bool fft_owner = false;
-#endif
-        gint_info_->prepare_grid(this->gd, istep, pw.startz_current, pw.nplane, pw.nrxx, fft_owner);
+        prepare_lcao_grid(*gint_info_, this->gd, istep, *this->pw_rho, this->chr.nrxx);
     }
     ModuleGint::Gint::set_gint_info(gint_info_.get());
 

@@ -41,7 +41,8 @@ void Gint_env_k::cal_env_band(const int iband)
     }
 #endif
     std::fill_n(output, npol_ * local_mgrid_num, std::complex<double>{});
-    const std::complex<double>* wfc_gint_band = &wfc_gint_[iband * gint_info_->get_lgd()];
+    const std::complex<double>* wfc_gint_band = wfc_gint_.empty() ? nullptr
+        : wfc_gint_.data() + iband * gint_info_->get_lgd();
 #pragma omp parallel
     {
         PhiOperator phi_op;
@@ -67,6 +68,7 @@ void Gint_env_k::cal_env_band(const int iband)
         // Cubes use the original FFT ownership and spinor stride. Uncovered
         // vacuum points have zero amplitude for every component.
         const int points = layout->fft_points();
+        if (iband == 0) { std::printf("CPU_GRID WFC restored=1 components=%d points=%d\n", npol_, points); }
         std::vector<double> fft(points);
         for (int spin = 0; spin < npol_; ++spin)
         {

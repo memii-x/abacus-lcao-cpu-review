@@ -1,3 +1,4 @@
+#include "lcao_grid.h"
 #include "source_base/formatter.h"
 #include "source_base/timer.h"
 #include "source_cell/cal_ux.h"
@@ -106,6 +107,10 @@ void ESolver_KS_LCAO<TK, TR>::others(BaseCell& basecell, const int istep)
                                               PARAM.globalv.domag,
                                               this->inp_->device == "gpu",
                                               this->inp_->nstream));
+    if (cal_type == "get_wf" || cal_type == "get_pchg")
+    {
+        prepare_lcao_grid(*gint_info_, this->gd, istep, *this->pw_rho, this->Pgrid.get_nrxx());
+    }
     ModuleGint::Gint::set_gint_info(gint_info_.get());
 
     // (2)For each atom, calculate the adjacent atoms in different cells
