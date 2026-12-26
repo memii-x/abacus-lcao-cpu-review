@@ -4,6 +4,11 @@ abacus_disable_feature_definitions(__ROCM)
 abacus_disable_feature_definitions(__EXX)
 
 AddTest(
+  TARGET MODULE_PW_cpu_plans
+  SOURCES test_cpu_plans.cpp
+)
+
+AddTest(
   TARGET MODULE_PW_pwdft_soc
   LIBS parameter
   SOURCES soc_test.cpp ../soc.cpp

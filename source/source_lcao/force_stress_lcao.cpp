@@ -389,10 +389,21 @@ bool bind_force_phases(const UnitCell& cell, const ModulePW::PW_Basis& basis, co
 {
     const ModuleBase::ComplexMatrix* axes[] = {&sf.eigts1, &sf.eigts2, &sf.eigts3};
     const int n[] = {basis.nx, basis.ny, basis.nz};
-    if (!basis.gdirect || !basis.gcar || basis.npw <= 0) { return false; }
+    if (!basis.gdirect || !basis.gcar || basis.npw <= 0 || cell.nat <= 0
+        || !(cell.lat0 > 0.) || !std::isfinite(cell.lat0) || basis.lat0 != cell.lat0) { return false; }
+    // The lattice is copied at grid setup. Check the complete cell, even if
+    // a sparse local G list does not span all three reciprocal directions.
+    const auto& a = basis.latvec;
+    const auto& b = cell.latvec;
+    if (a.e11 != b.e11 || a.e12 != b.e12 || a.e13 != b.e13
+        || a.e21 != b.e21 || a.e22 != b.e22 || a.e23 != b.e23
+        || a.e31 != b.e31 || a.e32 != b.e32 || a.e33 != b.e33) { return false; }
     for (int d = 0; d < 3; ++d)
     {
-        if (!axes[d]->c || axes[d]->nr != cell.nat || axes[d]->nc != 2 * n[d] + 1 || n[d] < 1) { return false; }
+        if (n[d] < 1 || !axes[d]->c || axes[d]->nr != cell.nat || axes[d]->nc != 2LL*n[d] + 1)
+        {
+            return false;
+        }
         result.axes[d] = axes[d]->c;
         result.stride[d] = axes[d]->nc;
     }
@@ -403,9 +414,14 @@ bool bind_force_phases(const UnitCell& cell, const ModulePW::PW_Basis& basis, co
         const auto u = cell.G * cell.atoms[cell.iat2it[i]].tau[cell.iat2ia[i]];
         for (int d = 0; d < 3; ++d)
         {
-            const auto a = result.axes[d][i * result.stride[d] + n[d] + 1];
+            const auto* row = result.axes[d] + static_cast<std::size_t>(i) * result.stride[d];
+            for (int j = 0; j < result.stride[d]; ++j)
+            {
+                if (!std::isfinite(row[j].real()) || !std::isfinite(row[j].imag())) { return false; }
+            }
+            const auto unit = row[n[d]+1];
             const double arg = ModuleBase::TWO_PI * u[d];
-            if (!(std::abs(a.real() - std::cos(arg)) < 1.e-13 && std::abs(a.imag() + std::sin(arg)) < 1.e-13))
+            if (!(std::abs(unit.real() - std::cos(arg)) < 1.e-13 && std::abs(unit.imag() + std::sin(arg)) < 1.e-13))
             {
                 return false;
             }
@@ -418,10 +434,13 @@ bool bind_force_phases(const UnitCell& cell, const ModulePW::PW_Basis& basis, co
     for (int ig = 0; ig < basis.npw; ++ig)
     {
         const auto h = basis.gdirect[ig];
-        const auto g = h * cell.G;
-        const auto& actual = basis.gcar[ig];
-        if (std::abs(h.x) > n[0] || std::abs(h.y) > n[1] || std::abs(h.z) > n[2]
-            || g.x != actual.x || g.y != actual.y || g.z != actual.z)
+        const auto& g = basis.gcar[ig];
+        const auto& m = cell.G;
+        using Check = ModulePW::ForcePhases;
+        if (!Check::valid_index(h.x, n[0]) || !Check::valid_index(h.y, n[1]) || !Check::valid_index(h.z, n[2])
+            || !Check::matches_component(h.x*m.e11, h.y*m.e21, h.z*m.e31, g.x)
+            || !Check::matches_component(h.x*m.e12, h.y*m.e22, h.z*m.e32, g.y)
+            || !Check::matches_component(h.x*m.e13, h.y*m.e23, h.z*m.e33, g.z))
         {
             bad = 1;
             continue;
@@ -466,7 +485,10 @@ void Force_Stress_LCAO<T>::calForcePwPart(UnitCell& ucell,
         ModulePW::ForcePhases view;
         const auto* phases = ModuleBase::cpu_scf_mode("on") && bind_force_phases(ucell, *rhopw, sf, view)
                                  ? &view : nullptr;
-        if (phases) { std::printf("CPU_FORCE phases=1 atoms=%d npw=%d\n", ucell.nat, rhopw->npw); }
+        if (ModuleBase::cpu_scf_mode("on"))
+        {
+            std::printf("CPU_FORCE phases=%d atoms=%d npw=%d\n", int(phases != nullptr), ucell.nat, rhopw->npw);
+        }
         f_pw.cal_force_loc_phased(ucell, fvl_dvl, rhopw, locpp.vloc, chr, phases);
         f_pw.cal_force_ew_phased(ucell, fewalds, rhopw, &sf, phases);
         f_pw.cal_force_cc_phased(fcc, rhopw, chr, locpp.numeric, ucell,
