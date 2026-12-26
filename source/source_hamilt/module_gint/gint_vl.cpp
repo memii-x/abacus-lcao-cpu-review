@@ -1,3 +1,5 @@
+#include "scalar_grid.h"
+#include <cstdio>
 #include <algorithm>
 
 #include "gint_common.h"
@@ -58,6 +60,18 @@ void Gint_vl::cal_gint_impl_()
     // catastrophic precision loss in the global reduction.
     HContainer<double> hr_gint = gint_info_->get_hr<double>();
     std::vector<Real> vr_eff_buffer;
+    if (gint_info_->get_exec_precision() == GintPrecision::fp64)
+    {
+        const auto* plan = gint_info_->scalar_grid(hr_gint);
+        if (plan && plan->potential(vr_eff_, dr3_, hr_gint))
+        {
+            std::printf("CPU_GRID_CALL potential=panels\n");
+            compose_hr_gint(hr_gint);
+            hr_gint_to_hR(hr_gint, *hR_);
+            return;
+        }
+        if (plan) { std::printf("CPU_GRID_CALL potential=streaming reason=workspace\n"); }
+    }
     const Real* vr_eff = get_vr_eff_data_(
         vr_eff_, gint_info_->get_local_mgrid_num(), vr_eff_buffer);
 

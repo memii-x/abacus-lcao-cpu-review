@@ -1,0 +1,266 @@
+#include "scalar_grid.h"
+#include "gint_info.h"
+#include "phi_operator.h"
+#include "source_base/module_external/blas_connector.h"
+#include "source_base/timer.h"
+#include <algorithm>
+#include <cstdio>
+#include <limits>
+#include <new>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace ModuleGint
+{
+namespace
+{
+int teamsize()
+{
+#ifdef _OPENMP
+    return omp_get_max_threads();
+#else
+    return 1;
+#endif
+}
+
+int worker_id()
+{
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+
+
+struct TileAtom
+{
+    int start;
+    int width;
+};
+
+struct Pair
+{
+    int left;
+    int right;
+    int first;
+    int rows;
+    std::size_t offset;
+};
+} // namespace
+
+struct ScalarGrid::Tile
+{
+    int rows = 0;
+    int cols = 0;
+    std::vector<int> index;
+    std::vector<double> orbitals;
+    std::vector<TileAtom> atoms;
+    std::vector<Pair> density;
+    std::vector<Pair> potential;
+    bool prepare(const std::shared_ptr<BigGrid>& grid, const Bank& bank);
+    void contract(const double* dm, double* work, double* rho) const;
+    void integrate(const double* v, double dr3, double* work, double* partial) const;
+};
+
+ScalarGrid::ScalarGrid() = default;
+ScalarGrid::~ScalarGrid() = default;
+
+bool ScalarGrid::Tile::prepare(const std::shared_ptr<BigGrid>& grid, const Bank& bank)
+{
+    const int n = grid->get_atoms_num();
+    if (!n) { return true; }
+    PhiOperator op;
+    op.set_bgrid(grid);
+    rows = op.get_rows();
+    cols = op.get_cols();
+    grid->set_mgrids_local_idx(index);
+    orbitals.resize(std::size_t(rows) * cols);
+    op.set_phi(orbitals.data());
+    int begin = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto* a = grid->get_atom(i);
+        atoms.push_back({begin, a->get_nw()});
+        begin += a->get_nw();
+        for (int j = 0; j < n; ++j)
+        {
+            const auto* other = grid->get_atom(j);
+            const int ia = a->get_iat();
+            const int ib = other->get_iat();
+            if (i > j && ia > ib) { continue; }
+            const auto image = a->get_R() - other->get_R();
+            const auto* block = bank.find_matrix(ia, ib, image);
+            if (!block)
+            {
+                if (i == j) { return false; }
+                continue;
+            }
+            const auto offset = std::size_t(block->get_pointer() - bank.get_wrapper());
+            if (block->get_row_size() != a->get_nw() || block->get_col_size() != other->get_nw()
+                || offset + std::size_t(a->get_nw()) * other->get_nw() > bank.get_nnr())
+            {
+                return false;
+            }
+            // D uses the local image order. The self block uses its stored
+            // triangle, whereas other images of the same atom count twice.
+            if (i == j) { density.push_back({i, j, 0, rows, offset}); }
+            const auto range = op.pair_range(i, j);
+            if (range.second < range.first) { continue; }
+            const Pair pair{i, j, range.first, range.second - range.first + 1, offset};
+            if (i < j) { density.push_back(pair); }
+            // compose_hr_gint fills only ia > ib. Keep BOTH image
+            // directions for equal atoms, including nonzero translations.
+            if (ia <= ib) { potential.push_back(pair); }
+        }
+    }
+    return begin == cols;
+}
+
+void ScalarGrid::Tile::contract(const double* dm, double* work, double* rho) const
+{
+    const auto& t = *this;
+    if (t.orbitals.empty()) { return; }
+    const int ld = t.cols;
+    const double* phi = t.orbitals.data();
+    std::fill_n(work, t.orbitals.size(), 0.0);
+    for (const auto& pair : t.density)
+    {
+        const auto& left = t.atoms[pair.left];
+        const auto& right = t.atoms[pair.right];
+        const int shift = pair.first * ld;
+        if (pair.left == pair.right)
+        {
+            BlasConnector::symm_cm('L', 'U', left.width, t.rows, 1.0, dm + pair.offset, left.width,
+                                   phi + left.start, ld, 1.0, work + left.start, ld);
+        }
+        else
+        {
+            BlasConnector::gemm('N', 'N', pair.rows, right.width, left.width, 2.0,
+                                phi + shift + left.start, ld, dm + pair.offset, right.width,
+                                1.0, work + shift + right.start, ld);
+        }
+    }
+    for (int i = 0; i < t.rows; ++i)
+    {
+        rho[t.index[i]] += BlasConnector::dotc(ld, work + i * ld, 1, phi + i * ld, 1);
+    }
+}
+
+void ScalarGrid::Tile::integrate(const double* v, double dr3, double* work, double* partial) const
+{
+    const auto& t = *this;
+    if (t.orbitals.empty()) { return; }
+    const int ld = t.cols;
+    const double* phi = t.orbitals.data();
+    for (int i = 0; i < t.rows; ++i)
+    {
+        const double weight = v[t.index[i]] * dr3;
+        for (int j = 0; j < ld; ++j) { work[i * ld + j] = phi[i * ld + j] * weight; }
+    }
+    for (const auto& pair : t.potential)
+    {
+        const auto& left = t.atoms[pair.left];
+        const auto& right = t.atoms[pair.right];
+        const int shift = pair.first * ld;
+        BlasConnector::gemm('T', 'N', left.width, right.width, pair.rows, 1.0,
+                            phi + shift + left.start, ld, work + shift + right.start, ld,
+                            1.0, partial + pair.offset, right.width, base_device::AbacusDevice_t::CpuDevice);
+    }
+}
+
+
+std::shared_ptr<ScalarGrid> ScalarGrid::build(GintInfo& info, const Bank& bank)
+{
+    // Limit the additional cache, including one real matrix per worker.
+    // Oversize layouts continue using the streaming grid kernels.
+    const std::size_t limit = 512u * 1024 * 1024;
+    const auto& grids = info.get_biggrids();
+    if (grids.empty() || !bank.get_nnr()) { return nullptr; }
+    const int workers = std::min(teamsize(), static_cast<int>(grids.size()));
+    std::size_t stride = 0;
+    long double bytes = static_cast<long double>(bank.get_nnr()) * sizeof(double) * workers;
+    for (const auto& grid : grids)
+    {
+        const std::size_t n = grid->get_atoms_num();
+        if (!n) { continue; }
+        const std::size_t values = std::size_t(grid->get_mgrids_num()) * grid->get_phi_len();
+        if (values > std::numeric_limits<int>::max() || n > 46340) { return nullptr; }
+        bytes += values * sizeof(double) + 4 * n * n * sizeof(Pair);
+        stride = std::max(stride, values);
+    }
+    bytes += stride * workers * sizeof(double);
+    if (!stride || bytes > limit) { return nullptr; }
+    try
+    {
+        std::shared_ptr<ScalarGrid> result(new ScalarGrid);
+        result->workers_ = workers;
+        result->stride_ = stride;
+        result->elements_ = bank.get_nnr();
+        result->tiles_.resize(grids.size());
+        int failed = 0;
+#pragma omp parallel for num_threads(workers) schedule(dynamic) reduction(|:failed)
+        for (int i = 0; i < static_cast<int>(grids.size()); ++i)
+        {
+            try
+            {
+                if (!result->tiles_[i].prepare(grids[i], bank)) { failed = 1; }
+            }
+            catch (const std::bad_alloc&) { failed = 1; }
+        }
+        if (failed) { return nullptr; }
+        std::printf("CPU_GRID panels=on blocks=%zu elements=%zu workers=%d estimated_bytes=%.0Lf\n",
+                    grids.size(), result->elements_, workers, bytes);
+        return result;
+    }
+    catch (const std::bad_alloc&) { return nullptr; }
+}
+
+bool ScalarGrid::density(const Bank& dm, double* rho) const
+{
+    if (dm.get_nnr() != elements_) { return false; }
+    std::unique_ptr<double[]> work(new (std::nothrow) double[stride_ * workers_]);
+    if (!work) { return false; }
+    ModuleBase::timer::start("ScalarGrid", "density");
+#pragma omp parallel for num_threads(workers_) schedule(dynamic)
+    for (int i = 0; i < static_cast<int>(tiles_.size()); ++i)
+    {
+        tiles_[i].contract(dm.get_wrapper(), work.get() + stride_ * worker_id(), rho);
+    }
+    ModuleBase::timer::end("ScalarGrid", "density");
+    return true;
+}
+
+bool ScalarGrid::potential(const double* v, double dr3, Bank& hr) const
+{
+    if (hr.get_nnr() != elements_) { return false; }
+    std::unique_ptr<double[]> work(new (std::nothrow) double[stride_ * workers_]);
+    std::unique_ptr<double[]> partial(new (std::nothrow) double[elements_ * workers_]);
+    if (!work || !partial) { return false; }
+    ModuleBase::timer::start("ScalarGrid", "potential");
+#pragma omp parallel num_threads(workers_)
+    {
+        int active = 1;
+#ifdef _OPENMP
+        active = omp_get_num_threads();
+#endif
+        double* out = partial.get() + elements_ * worker_id();
+        std::fill_n(out, elements_, 0.);
+#pragma omp for schedule(dynamic)
+        for (int i = 0; i < static_cast<int>(tiles_.size()); ++i)
+        {
+            tiles_[i].integrate(v, dr3, work.get() + stride_ * worker_id(), out);
+        }
+#pragma omp for schedule(static)
+        for (std::size_t i = 0; i < elements_; ++i)
+        {
+            double sum = 0.0;
+            for (int j = 0; j < active; ++j) { sum += partial[j * elements_ + i]; }
+            hr.get_wrapper()[i] += sum;
+        }
+    }
+    ModuleBase::timer::end("ScalarGrid", "potential");
+    return true;
+}
+} // namespace ModuleGint

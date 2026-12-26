@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "gint_interface.h"
 #include "source_base/timer.h"
 #include "gint_vl.h"
@@ -37,6 +38,10 @@ void cal_gint_vl(
     } else
 #endif
     {
+#ifdef __MPI
+        const auto* layout = Gint::get_gint_info().paired_grid();
+        if (layout) { vr_eff = layout->import_field(vr_eff); }
+#endif
         Gint_vl gint_vl(vr_eff, hR);
         gint_vl.cal_gint();
     }
@@ -111,6 +116,17 @@ void cal_gint_rho(
     } else
 #endif
     {
+#ifdef __MPI
+        const auto* layout = Gint::get_gint_info().paired_grid();
+        if (layout)
+        {
+            double* increment = layout->begin_density();
+            Gint_rho local(dm_vec, nspin, &increment, is_dm_symm);
+            local.cal_gint();
+            layout->export_density(rho[0]);
+            return;
+        }
+#endif
         Gint_rho gint_rho(dm_vec, nspin, rho, is_dm_symm);
         gint_rho.cal_gint();
     }
@@ -163,6 +179,17 @@ void cal_gint_fvl(
     } else
 #endif
     {
+#ifdef __MPI
+        const auto* layout = Gint::get_gint_info().paired_grid();
+        if (layout)
+        {
+            const std::vector<const double*> local{layout->import_field(vr_eff[0])};
+            Gint_fvl mapped(nspin, local, dm_vec, isforce, isstress, fvl, svl);
+            mapped.cal_gint();
+            std::printf("CPU_GRID_FORCE mapped=1\n");
+            return;
+        }
+#endif
         Gint_fvl gint_fvl(nspin, vr_eff, dm_vec, isforce, isstress, fvl, svl);
         gint_fvl.cal_gint();
     }

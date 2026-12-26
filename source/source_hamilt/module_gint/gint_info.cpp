@@ -1,9 +1,23 @@
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
 #include <map>
 #include "source_base/timer.h"
+#include "source_base/cpu_scf.h"
+#include <cstdio>
 #include "source_cell/cal_nelec_nband.h"
 #include "gint_info.h"
 #include "gint_type.h"
+#include "scalar_grid.h"
+#ifdef __MPI
+#include <stdexcept>
+#include "source_base/module_parallel/para_world.h"
+#include "source_base/parallel_reduce.h"
+#include <algorithm>
+#include <cstdio>
+#include <limits>
+#endif
 #include "source_base/memory_recorder.h"
 
 namespace ModuleGint
@@ -64,6 +78,180 @@ GintInfo::GintInfo(
     #endif
 }
 
+#ifdef __MPI
+const DivideInfo* GintInfo::paired_grid() const
+{
+    return divide_info_ && divide_info_->get_is_redivided() ? divide_info_.get() : nullptr;
+}
+
+void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int step)
+{
+    const int ranks = pool.size();
+    if (ranks < 2 || (ranks & (ranks - 1)) || unitcell_info_->get_nbz() < ranks)
+    {
+        std::printf("CPU_GRID balance=off reason=rank_or_slab_count rank=%d\n", pool.rank());
+        return;
+    }
+    const auto original = localcell_info_;
+    const int rank = pool.rank();
+    const int nz = unitcell_info_->get_nbz();
+    const int bz = biggrid_info_->get_nmz();
+    const int count = unitcell_info_->get_bgrids_num();
+    const int expected = rank * (nz / ranks) + std::min(rank, nz % ranks);
+    const int length = nz / ranks + (rank < nz % ranks);
+    int eligible = original->get_startidx_bx() == 0 && original->get_startidx_by() == 0
+        && original->get_nbx() == unitcell_info_->get_nbx() && original->get_nby() == unitcell_info_->get_nby()
+        && original->get_startidx_bz() == expected && original->get_nbz() == length
+        && nz * bz == unitcell_info_->get_nmz() && count > 0 && count < std::numeric_limits<int>::max();
+    Parallel_Reduce::reduce_min(eligible);
+    if (!eligible)
+    {
+        std::printf("CPU_GRID balance=off reason=layout rank=%d\n", rank);
+        return;
+    }
+
+    // The original FFT boxes are disjoint. A positive entry is an actual
+    // BigGrid hit, including periodic images, even on a zero-width atom.
+    const auto measure = [&](std::vector<int>& widths, long long& images, double& cost) {
+        int hits = 0;
+        for (int i = 0; i < get_bgrids_num(); ++i)
+        {
+            const auto& grid = biggrids_[i];
+            if (grid->get_atoms().empty()) { continue; }
+            ++hits;
+            const int global = localcell_info_->get_bgrid_global_idx_1D(i);
+            images += grid->get_atoms_num();
+            const int width = grid->get_phi_len();
+            widths[global] = std::max(1, width);
+            cost += double(width) * width;
+        }
+        return hits;
+    };
+    std::vector<int> before(count, 0);
+    long long old_images = 0;
+    double old_work = 0.0;
+    const int old_hits = measure(before, old_images, old_work);
+    Parallel_Reduce::reduce_all(before.data(), count);
+
+    auto next = std::make_shared<DivideInfo>(*divide_info_);
+    std::vector<std::shared_ptr<BigGrid>> previous;
+    std::vector<bool> old_atoms = is_atom_in_proc_;
+    bool changed = false;
+    int failed = 0;
+    try
+    {
+        changed = next->balance_boxes(pool, before, step);
+        if (changed)
+        {
+            // Use a single active BigGrid layout. Existing image maps live in
+            // this geometry and their map nodes retain stable addresses.
+            previous.swap(biggrids_);
+            localcell_info_ = next->get_localcell_info();
+            BigGrid::init_localcell_info(localcell_info_);
+            const int blocks = localcell_info_->get_bgrids_num();
+            biggrids_.reserve(blocks);
+            for (int i = 0; i < blocks; ++i) { biggrids_.push_back(std::make_shared<BigGrid>(i)); }
+            is_atom_in_proc_.assign(ucell_->nat, false);
+            init_atoms_(ucell_->ntype, ucell_->atoms, nullptr);
+        }
+    }
+    catch (const std::exception&) { failed = 1; }
+
+    // The new cut must reproduce the exact support of every original block.
+    // No rank publishes new matrix owners before this collective check.
+    std::vector<int> after(count + 1, 0);
+    int new_hits = old_hits;
+    long long new_images = 0;
+    double new_work = 0.0;
+    if (!failed) { new_hits = measure(after, new_images, new_work); }
+    after[count] = failed;
+    const int check_count = count + 1;
+    Parallel_Reduce::reduce_all(after.data(), check_count);
+    int all_changed = changed;
+    Parallel_Reduce::reduce_min(all_changed);
+    const bool mismatch = after[count] || !std::equal(before.begin(), before.end(), after.begin());
+    if (mismatch || !all_changed)
+    {
+        if (changed)
+        {
+            localcell_info_ = original;
+            BigGrid::init_localcell_info(original);
+            previous.swap(biggrids_);
+            is_atom_in_proc_.swap(old_atoms);
+        }
+        new_hits = old_hits;
+        new_images = old_images;
+        new_work = old_work;
+        changed = false;
+        std::printf("CPU_GRID balance=off rank=%d reason=%s\n", rank, mismatch ? "support" : "insufficient_gain");
+    }
+    if (changed)
+    {
+        divide_info_ = next;
+        const long long trace_bytes = sizeof(int) * trace_lo_.size();
+        const long long map_bytes = sizeof(int) * ijr_info_.size();
+        ModuleBase::Memory::record("GintInfo::trace_lo_", -trace_bytes, true);
+        ModuleBase::Memory::record("GintInfo::ijr_info_", -map_bytes, true);
+        init_trace_lo_(*ucell_, nspin_);
+        init_ijr_info_(*ucell_, gd);
+    }
+    const int begin = localcell_info_->get_startidx_bz() * bz;
+    const int end = begin + localcell_info_->get_nbz() * bz;
+
+    std::printf("CPU_GRID_BOX step=%d rank=%d active=%d fft_begin=%d fft_end=%d grid_begin=%d grid_end=%d "
+                "old_hits=%d new_hits=%d failed=%d old_images=%lld new_images=%lld "
+                "old_work=%.0f new_work=%.0f x_first=%d x_count=%d y_first=%d y_count=%d\n",
+                step, rank, int(changed), expected * bz, (expected + length) * bz, begin, end,
+                old_hits, new_hits, int(mismatch), old_images, new_images, old_work, new_work,
+                localcell_info_->get_startidx_bx(), localcell_info_->get_nbx(),
+                localcell_info_->get_startidx_by(), localcell_info_->get_nby());
+}
+#endif
+
+void GintInfo::prepare_scalar_grid(Grid_Driver& gd, int step, int first, int planes, int points)
+{
+    int enabled = !gamma_only_ && !use_gpu_ && nspin_ == 1 && exec_precision_ == GintPrecision::fp64;
+#ifdef __MPI
+    Parallel_Reduce::reduce_min(enabled);
+#endif
+    if (!enabled)
+    {
+        std::printf("CPU_GRID balance=off panels=off reason=unsupported_geometry\n");
+        return;
+    }
+    plan_pending_ = !ModuleBase::cpu_scf_mode("boxes");
+#ifdef __MPI
+    // Ordinary LCAO diagonalization groups share one global FFT grid.
+    // Never use a diagonalization pool to exchange the integration boxes.
+    const auto pool = Parallel::ParaWorld::make_mpi("grid", MPI_COMM_WORLD);
+    int matched = !ModuleBase::cpu_scf_mode("local")
+        && divide_info_->matches_fft(unitcell_info_->get_nmx(), unitcell_info_->get_nmy(),
+                                     unitcell_info_->get_nmz(), first, planes, points);
+    Parallel_Reduce::reduce_min(matched);
+    if (matched) { balance(pool, gd, step); }
+    else { std::printf("CPU_GRID balance=off reason=local_or_unmatched_fft rank=%d\n", pool.rank()); }
+#else
+    std::printf("CPU_GRID balance=off reason=serial\n");
+#endif
+}
+
+const ScalarGrid* GintInfo::scalar_grid(const HContainer<double>& bank)
+{
+    if (!scalar_ && !plan_pending_) { return nullptr; }
+    if (bank.is_gamma_only() || !bank.get_wrapper() || bank.get_ijr_info() != ijr_info_)
+    {
+        std::printf("CPU_GRID panels=off reason=matrix_layout\n");
+        return nullptr;
+    }
+    if (plan_pending_)
+    {
+        plan_pending_ = false;
+        scalar_ = ScalarGrid::build(*this, bank);
+        if (!scalar_) { std::printf("CPU_GRID panels=off reason=workspace_or_support\n"); }
+    }
+    return scalar_.get();
+}
+
 GintInfo::~GintInfo()
 {
     ModuleBase::Memory::record("GintInfo::trace_lo_", -(long long)(sizeof(int) * trace_lo_.size()), true);
@@ -73,23 +261,28 @@ GintInfo::~GintInfo()
 void GintInfo::init_atoms_(int ntype, const Atom* atoms, const Numerical_Orbital* Phi)
 {
     ModuleBase::timer::start("GintInfo", "init_atoms");
-    int iat = 0;
+    int first = 0;
     is_atom_in_proc_.resize(ucell_->nat, false);
     atoms_.resize(ucell_->nat);
     orbs_.resize(ntype);
 
-// TODO: USE OPENMP TO PARALLELIZE THIS LOOP
+    using Hits = std::vector<std::pair<int, const GintAtom*>>;
+#ifdef _OPENMP
+    const bool threaded = !use_gpu_ && ModuleBase::cpu_grid_requested();
+#endif
     for(int i = 0; i < ntype; i++)
     {
         const auto& atom = atoms[i];
-        orbs_[i] = Phi[i];
+        // A second pass over this same geometry already owns the orbitals.
+        if (Phi) { orbs_[i] = Phi[i]; }
         const auto *orb = &orbs_[i];
 
         // rcut extends to the maximum big grids in x, y, z directions
         Vec3i ext_bgrid = biggrid_info_->max_ext_bgrid_num(atom.Rcut);
 
-        for(int j = 0; j < atom.na; j++)
+        const auto locate = [&](int j, Hits* hits)
         {
+            const int iat = first + j;
             Vec3d fraction;
             fraction.x = atom.taud[j].x * unitcell_info_->get_nbx();
             fraction.y = atom.taud[j].y * unitcell_info_->get_nby();
@@ -133,19 +326,69 @@ void GintInfo::init_atoms_(int ntype, const Atom* atoms, const Numerical_Orbital
                             Vec3i ext_atom_bgrid_idx(atom_bgrid_idx.x - ucell_idx_bgrid.x * unitcell_info_->get_nbx(),
                                                      atom_bgrid_idx.y - ucell_idx_bgrid.y * unitcell_info_->get_nby(),
                                                      atom_bgrid_idx.z - ucell_idx_bgrid.z * unitcell_info_->get_nbz());
-                            r_to_atom.insert(std::make_pair(ucell_idx_rel, 
-                                GintAtom(&atom, i, j, iat, ext_atom_bgrid_idx, ucell_idx_rel, tau_in_biggrid, orb, ucell_)));
+                            it = r_to_atom.insert(std::make_pair(ucell_idx_rel,
+                                GintAtom(&atom, i, j, iat, ext_atom_bgrid_idx, ucell_idx_rel, tau_in_biggrid, orb, ucell_))).first;
                         }
-                        if(biggrids_[bgrid_local_idx]->is_atom_on_bgrid(&r_to_atom.at(ucell_idx_rel)))
+                        const auto* image = &it->second;
+                        if (biggrids_[bgrid_local_idx]->is_atom_on_bgrid(image))
                         {
-                            biggrids_[bgrid_local_idx]->add_atom(&r_to_atom.at(ucell_idx_rel));
-                            is_atom_in_proc_[iat] = true;
+                            if (hits)
+                            {
+                                hits->emplace_back(bgrid_local_idx, image);
+                            }
+                            else
+                            {
+                                biggrids_[bgrid_local_idx]->add_atom(image);
+                                is_atom_in_proc_[iat] = true;
+                            }
                         }
                     }
                 }
             }
-            iat++;
+        };
+#ifdef _OPENMP
+        if (threaded && atom.na > 1)
+        {
+            // One map and hit list per atom. Map nodes keep their addresses.
+            std::printf("CPU_GRID_ATOMS type=%d atoms=%d\n", i, atom.na);
+            std::vector<Hits> pending(atom.na);
+            std::exception_ptr error;
+#pragma omp parallel for schedule(dynamic, 1)
+            for (int j = 0; j < atom.na; ++j)
+            {
+                try
+                {
+                    locate(j, &pending[j]);
+                }
+                catch (...)
+                {
+#pragma omp critical(gint_locate_atom_error)
+                    {
+                        if (!error) { error = std::current_exception(); }
+                    }
+                }
+            }
+            if (error) { std::rethrow_exception(error); }
+            // Replay type, atom, then x/y/z order. Also keep vector<bool>
+            // writes serial because unrelated bits may share a storage word.
+            for (int j = 0; j < atom.na; ++j)
+            {
+                for (const auto& hit : pending[j])
+                {
+                    biggrids_[hit.first]->add_atom(hit.second);
+                }
+                is_atom_in_proc_[first + j] = !pending[j].empty();
+            }
         }
+        else
+#endif
+        {
+            for (int j = 0; j < atom.na; ++j)
+            {
+                locate(j, nullptr);
+            }
+        }
+        first += atom.na;
     }
     ModuleBase::timer::end("GintInfo", "init_atoms");
 }

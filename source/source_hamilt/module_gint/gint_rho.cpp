@@ -1,3 +1,5 @@
+#include "scalar_grid.h"
+#include <cstdio>
 #include "source_base/global_function.h"
 #include "gint_rho.h"
 #include "gint_common.h"
@@ -5,6 +7,20 @@
 
 namespace ModuleGint
 {
+
+namespace
+{
+bool planned(GintInfo&, const HContainer<float>&, double*) { return false; }
+
+bool planned(GintInfo& info, const HContainer<double>& dm, double* rho)
+{
+    const auto* plan = info.scalar_grid(dm);
+    if (!plan) { return false; }
+    const bool used = plan->density(dm, rho);
+    std::printf("CPU_GRID_CALL density=%s\n", used ? "panels" : "streaming");
+    return used;
+}
+}
 
 void Gint_rho::cal_gint()
 {
@@ -34,6 +50,7 @@ void Gint_rho::cal_gint_impl_()
         rho_data[is] = rho_[is];
     }
     dm_2d_to_gint(*gint_info_, dm_vec_, dm_gint_vec);
+    if (nspin_ == 1 && is_dm_symm_ && planned(*gint_info_, dm_gint_vec[0], rho_data[0])) { return; }
     cal_rho_(dm_gint_vec, rho_data);
 }
 
