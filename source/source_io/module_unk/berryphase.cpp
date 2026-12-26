@@ -353,6 +353,8 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
                              const ModulePW::PW_Basis_K* wfcpw,
                              const K_Vectors& kv)
 {
+    const auto& input = PARAM.inp;
+    const int spins = input.nspin;
     std::complex<double> cave = 0.0;
 
     std::vector<double> phik(total_string);
@@ -366,17 +368,17 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
     for (int istring = 0; istring < total_string; istring++)
     {
         wistring[istring] = 1.0 / total_string;
-        if (PARAM.inp.nspin == 2) {
+        if (spins == 2) {
             wistring[istring] = wistring[istring] * 2;
         }
     }
 
     bool local = false;
 #if defined(__LCAO) && defined(__MPI)
-    if (paraV && psi_in && PARAM.inp.basis_type == "lcao")
+    if (paraV && psi_in && input.basis_type == "lcao")
     {
         local = berry_local::evaluate(ucell, *paraV, *psi_in, kv, lcao_method, paraV->desc[2],
-                                      nbands, PARAM.inp.nspin, k_index, nppstr-1, phik);
+                                      nbands, spins, k_index, nppstr-1, phik);
         if (!local && ModuleBase::cpu_scf_mode("on")) { std::printf("CPU_BERRY distributed=1\n"); }
     }
 #endif
@@ -398,21 +400,21 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
         phik_ave = phik_ave + wistring[istring] * phik[istring];
     }
 
-    if (PARAM.inp.nspin == 1)
+    if (spins == 1)
     {
         pdl_elec_tot = 2 * phik_ave;
     }
-    else if (PARAM.inp.nspin == 2 || PARAM.inp.nspin == 4)
+    else if (spins == 2 || spins == 4)
     {
         pdl_elec_tot = phik_ave;
     }
 
-    if (PARAM.inp.nspin == 1) // remap to [-1,1]
+    if (spins == 1) // remap to [-1,1]
     {
         pdl_elec_tot = pdl_elec_tot - 2.0 * round(pdl_elec_tot / 2.0);
         mod_elec_tot = 2;
     }
-    else if (PARAM.inp.nspin == 2 || PARAM.inp.nspin == 4) // remap to [-0.5,0.5]
+    else if (spins == 2 || spins == 4) // remap to [-0.5,0.5]
     {
         pdl_elec_tot = pdl_elec_tot - 1.0 * round(pdl_elec_tot / 1.0);
         mod_elec_tot = 1;
