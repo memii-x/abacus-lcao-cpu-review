@@ -1,0 +1,21 @@
+INPUT_PARAMETERS
+suffix cpu
+calculation scf
+basis_type lcao
+ks_solver scalapack_gvx
+nbands 80
+nspin 1
+symmetry -1
+gamma_only 0
+kpar 2
+pseudo_dir ./resources
+orbital_dir ./resources
+ecutwfc 40
+scf_thr 1e-8
+scf_nmax 100
+mixing_type broyden
+mixing_beta 0.3
+smearing_method gauss
+smearing_sigma 0.002
+cal_force 1
+cal_stress 0
