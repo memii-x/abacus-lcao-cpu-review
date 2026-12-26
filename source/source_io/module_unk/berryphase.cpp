@@ -1,3 +1,4 @@
+#include "berry_spin.h"
 #include "berry_strings.h"
 #include "berryphase.h"
 
@@ -417,14 +418,17 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
     }
 
     std::vector<int> columns(total_string, nbands);
+    const bool paired = input.basis_type == "lcao" && spins == 2;
+#ifdef __LCAO
+    if (paired && occupied.size() == 2)
+    {
+        for (int i = 0; i < total_string; ++i) { columns[i] = occupied[i >= total_string/2]; }
+    }
+#endif
     bool local = false;
 #if defined(__LCAO) && defined(__MPI)
     if (paraV && psi_in && input.basis_type == "lcao")
     {
-        if (occupied.size() == 2)
-        {
-            for (int i = 0; i < total_string; ++i) { columns[i] = occupied[i >= total_string/2]; }
-        }
         local = berry_local::evaluate(ucell, *paraV, *psi_in, kv, lcao_method, paraV->desc[2],
                                       nbands, columns, spins, k_index, nppstr-1, phik);
         if (!local && ModuleBase::cpu_scf_mode("on")) { std::printf("CPU_BERRY distributed=1\n"); }
@@ -437,18 +441,25 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
             phik[istring] = columns[istring] == 0 ? 0. :
                 stringPhase(ucell, istring, columns[istring], npwx, psi_in, rhopw, wfcpw, kv);
         }
+    }
+    // Two spin determinants belong to one transverse string. Its weight
+    // is 2/total_string, already set above. Combine before choosing the branch.
+    if (paired) { berry_local::combine_spins(phik); }
+    const int samples = int(phik.size());
+    for (int istring = 0; istring < samples; ++istring)
+    {
         // transfer phase to complex number
         cphik[istring] = std::complex<double>(cos(phik[istring]), sin(phik[istring]));
         cave = cave + std::complex<double>(wistring[istring], 0.0) * cphik[istring];
     }
 
-    if (!(std::abs(cave) > 1.e-12))
+    if (input.basis_type == "lcao" && !(std::abs(cave) > 1.e-12))
     {
         ModuleBase::WARNING_QUIT("Berry phase", "No well-defined mean phase of the polarization strings.");
     }
     double theta0 = atan2(cave.imag(), cave.real());
     double dtheta = 0.0;
-    for (int istring = 0; istring < total_string; istring++)
+    for (int istring = 0; istring < samples; istring++)
     {
         cphik[istring] = cphik[istring] / cave;
         dtheta = atan2(cphik[istring].imag(), cphik[istring].real());
