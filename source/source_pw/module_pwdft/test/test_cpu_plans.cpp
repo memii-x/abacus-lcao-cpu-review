@@ -1,4 +1,5 @@
 #include "../force_phases.h"
+#include "../force_cc_threads.h"
 #include "../spatial_tiles.h"
 #include <gtest/gtest.h>
 
@@ -63,4 +64,15 @@ TEST(ForcePhases, ScanCostDependsOnLocalWork)
     EXPECT_TRUE(Check::worthwhile(3, 0, false, 10000, 12, 12, 200));
     EXPECT_FALSE(Check::worthwhile(1, 0, false, 100, 24, 24, 24));
     EXPECT_TRUE(Check::worthwhile(1, 1, true, 100, 24, 24, 24));
+}
+
+TEST(CoreForce, BoundTeamByIndependentRows)
+{
+    using ModulePW::core_force_threads;
+    EXPECT_EQ(1, core_force_threads(0, 8, true));
+    EXPECT_EQ(1, core_force_threads(1, 8, true));
+    EXPECT_EQ(3, core_force_threads(3, 8, true));
+    EXPECT_EQ(4, core_force_threads(10, 4, true));
+    EXPECT_EQ(1, core_force_threads(5, 8, false));
+    EXPECT_EQ(1, core_force_threads(5, 1, true));
 }
