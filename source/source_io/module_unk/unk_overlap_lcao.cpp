@@ -1,3 +1,5 @@
+#include "source_base/module_external/lu_workspace.h"
+#include "source_base/tool_quit.h"
 #include "unk_overlap_lcao.h"
 #include "source_base/parallel_comm.h" // use POOL_WORLD, etc.
 #include "source_io/module_parameter/parameter.h"
@@ -5,23 +7,8 @@
 #include "source_base/module_external/scalapack_connector.h"
 #include "source_cell/module_neighbor/sltk_grid_driver.h"
 
-unkOverlap_lcao::unkOverlap_lcao()
-{
-    allocate_flag = false;
-}
-
-unkOverlap_lcao::~unkOverlap_lcao()
-{
-    if (allocate_flag)
-    {
-        for (int iw = 0; iw < PARAM.globalv.nlocal; iw++)
-        {
-            delete [] cal_tag[iw];
-        }
-        delete [] cal_tag;
-    }
-
-}
+unkOverlap_lcao::unkOverlap_lcao() = default;
+unkOverlap_lcao::~unkOverlap_lcao() = default;
 
 void unkOverlap_lcao::init(const UnitCell& ucell,
                            const int nkstot, 
@@ -70,63 +57,7 @@ void unkOverlap_lcao::init(const UnitCell& ucell,
                            true,
                            PARAM.inp.cal_force);
 
-    // array initialization
-    allocate_flag = true;
     this->kpoints_number = nkstot;
-    if (allocate_flag)
-    {
-        cal_tag = new int*[PARAM.globalv.nlocal];
-        for (int iw = 0; iw < PARAM.globalv.nlocal; iw++)
-        {
-            cal_tag[iw] = new int[PARAM.globalv.nlocal];
-            ModuleBase::GlobalFunc::ZEROS(cal_tag[iw], PARAM.globalv.nlocal);
-        }
-    }
-
-#ifdef __MPI
-    // parallel scheme
-    int nproc=0;
-    int myrank=0;
-    MPI_Comm_size(MPI_COMM_WORLD, &nproc);
-    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
-    const int total_term = PARAM.globalv.nlocal * PARAM.globalv.nlocal;
-    const int remain = total_term % nproc;
-    int local_term = total_term / nproc;
-    if (myrank < remain)
-    {
-        local_term++;
-    }
-    int start = 0;
-    for (int rank = 0; rank < nproc; rank++)
-    {
-        if (rank == myrank)
-        {
-            if (myrank < remain)
-            {
-                start = myrank * local_term;
-            }
-            else
-            {
-                start = myrank * local_term + remain;
-            }
-        }
-    }
-#else
-    int start = 0;
-    int local_term = PARAM.globalv.nlocal * PARAM.globalv.nlocal;
-#endif
-    int count = -1;
-    for (int iw1 = 0; iw1 < PARAM.globalv.nlocal; iw1++)
-    {
-        for (int iw2 = 0; iw2 < PARAM.globalv.nlocal; iw2++)
-        {
-            count++;
-            if (count >= start && count < (start + local_term))
-            {
-                cal_tag[iw1][iw2] = 1;
-            }
-        }
-    }
 
     for (int TA = 0; TA < ucell.ntype; TA++)
     {
@@ -367,12 +298,14 @@ int unkOverlap_lcao::iw2im(const UnitCell& ucell, int iw)
 // search for the nearest neighbor atoms
 void unkOverlap_lcao::cal_R_number(const UnitCell& ucell, const Grid_Driver& gd)
 {
+    const int npol = ucell.get_npol();
+    const int spatial = PARAM.globalv.nlocal / npol;
     // The number of overlaps between atomic orbitals 1 and atomic orbitals 2,
     // or the number of R, is empty when there is no overlap
-    orb1_orb2_R.resize(PARAM.globalv.nlocal);
-    for (int iw = 0; iw < PARAM.globalv.nlocal; iw++)
+    orb1_orb2_R.resize(spatial);
+    for (int iw = 0; iw < spatial; iw++)
     {
-        orb1_orb2_R[iw].resize(PARAM.globalv.nlocal);
+        orb1_orb2_R[iw].resize(spatial);
     }
 
     ModuleBase::Vector3<double> tau1, tau2, dtau;
@@ -405,10 +338,10 @@ void unkOverlap_lcao::cal_R_number(const UnitCell& ucell, const Grid_Driver& gd)
 
                     for (int iw1 = 0; iw1 < atom1->nw; iw1++)
                     {
-                        int orb_index_in_NLOCAL_1 = ucell.itiaiw2iwt(T1, I1, iw1);
+                        int orb_index_in_NLOCAL_1 = ucell.itiaiw2iwt(T1, I1, 0) / npol + iw1;
                         for (int iw2 = 0; iw2 < atom2->nw; iw2++)
                         {
-                            int orb_index_in_NLOCAL_2 = ucell.itiaiw2iwt(T2, I2, iw2);
+                            int orb_index_in_NLOCAL_2 = ucell.itiaiw2iwt(T2, I2, 0) / npol + iw2;
                             orb1_orb2_R[orb_index_in_NLOCAL_1][orb_index_in_NLOCAL_2].push_back(R_car);
                         } // end iw2
 
@@ -426,20 +359,20 @@ void unkOverlap_lcao::cal_R_number(const UnitCell& ucell, const Grid_Driver& gd)
 
 void unkOverlap_lcao::cal_orb_overlap(const UnitCell& ucell)
 {
-    // std::cout << "the cal_orb_overlap is start" << std::endl;
-    psi_psi.resize(PARAM.globalv.nlocal);
-    psi_r_psi.resize(PARAM.globalv.nlocal);
-    for (int iw = 0; iw < PARAM.globalv.nlocal; iw++)
+    const int spatial = int(orb1_orb2_R.size());
+    psi_psi.resize(spatial);
+    psi_r_psi.resize(spatial);
+    for (int iw = 0; iw < spatial; iw++)
     {
-        psi_psi[iw].resize(PARAM.globalv.nlocal);
-        psi_r_psi[iw].resize(PARAM.globalv.nlocal);
+        psi_psi[iw].resize(spatial);
+        psi_r_psi[iw].resize(spatial);
     }
 
     ModuleBase::Vector3<double> origin_point(0.0, 0.0, 0.0);
 
-    for (int iw1 = 0; iw1 < PARAM.globalv.nlocal; iw1++)
+    for (int iw1 = 0; iw1 < spatial; iw1++)
     {
-        for (int iw2 = 0; iw2 < PARAM.globalv.nlocal; iw2++)
+        for (int iw2 = 0; iw2 < spatial; iw2++)
         {
             // if ( !pv.in_this_processor(iw1,iw2) ) continue;
 
@@ -508,27 +441,31 @@ void unkOverlap_lcao::prepare_midmatrix_pblas(const UnitCell& ucell,
                                               const Parallel_Orbitals& pv,
                                               const K_Vectors& kv)
 {
-    assert(pv.nloc>0);
- 
-    midmatrix = new std::complex<double>[pv.nloc];
+    // Collective clients must pass a valid address even on an empty slice.
+    midmatrix = new std::complex<double>[ModuleBase::lu_storage(pv.nloc)];
     ModuleBase::GlobalFunc::ZEROS(midmatrix, pv.nloc);
+    const int npol = ucell.get_npol();
     for (int iw_row = 0; iw_row < PARAM.globalv.nlocal; iw_row++) // global
     {
         for (int iw_col = 0; iw_col < PARAM.globalv.nlocal; iw_col++) // global
         {
+            // The static position operator is diagonal in spin. The two
+            // wavefunction columns retain all spin mixing.
+            if (iw_row % npol != iw_col % npol) { continue; }
+            const int row = iw_row / npol, col = iw_col / npol;
             int ir = pv.global2local_row(iw_row); // local
             int ic = pv.global2local_col(iw_col); // local
 
             if (ir >= 0 && ic >= 0)
             {
                 int index = ic * pv.nrow + ir;
-                ModuleBase::Vector3<double> tau1 = ucell.atoms[iw2it(ucell,iw_row)].tau[iw2ia(ucell,iw_row)];
-                for (int iR = 0; iR < orb1_orb2_R[iw_row][iw_col].size(); iR++)
+                ModuleBase::Vector3<double> tau1 = ucell.atoms[iw2it(ucell,row)].tau[iw2ia(ucell,row)];
+                for (int iR = 0; iR < orb1_orb2_R[row][col].size(); iR++)
                 {
-                    double kRn = (kv.kvec_c[ik_R] * orb1_orb2_R[iw_row][iw_col][iR] - dk * tau1) * ModuleBase::TWO_PI;
+                    double kRn = (kv.kvec_c[ik_R] * orb1_orb2_R[row][col][iR] - dk * tau1) * ModuleBase::TWO_PI;
                     std::complex<double> kRn_phase(cos(kRn), sin(kRn));
-                    std::complex<double> orb_overlap(psi_psi[iw_row][iw_col][iR],
-                                                     (-dk * ucell.tpiba * psi_r_psi[iw_row][iw_col][iR]));
+                    std::complex<double> orb_overlap(psi_psi[row][col][iR],
+                                                     (-dk * ucell.tpiba * psi_r_psi[row][col][iR]));
                     midmatrix[index] = midmatrix[index] + kRn_phase * orb_overlap;
                 }
             }
@@ -548,8 +485,8 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     const std::complex<double> minus = std::complex<double>(-1.0, 0.0);
     std::complex<double> det = std::complex<double>(1.0, 0.0);
     std::complex<double>* midmatrix = nullptr;
-    std::complex<double>* C_matrix = new std::complex<double>[para_orb.nloc];
-    std::complex<double>* out_matrix = new std::complex<double>[para_orb.nloc];
+    std::complex<double>* C_matrix = new std::complex<double>[ModuleBase::lu_storage(para_orb.nloc)];
+    std::complex<double>* out_matrix = new std::complex<double>[ModuleBase::lu_storage(para_orb.nloc)];
     ModuleBase::GlobalFunc::ZEROS(C_matrix, para_orb.nloc);
     ModuleBase::GlobalFunc::ZEROS(out_matrix, para_orb.nloc);
 
@@ -562,13 +499,17 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     std::complex<double> alpha = {1.0, 0.0}, beta = {0.0, 0.0};
     int one = 1;
 #ifdef __MPI
+    std::complex<double> empty{};
+    const auto column = [&](int k) {
+        return para_orb.nloc_wfc ? &psi_in[0](k, 0, 0) : &empty;
+    };
     ScalapackConnector::gemm(transa,
             transb,
             occBands,
             nlocal,
             nlocal,
             alpha,
-            &psi_in[0](ik_L, 0, 0),
+            column(ik_L),
             one,
             one,
             para_orb.desc,
@@ -592,7 +533,7 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             one,
             one,
             para_orb.desc,
-            &psi_in[0](ik_R, 0, 0),
+            column(ik_R),
             one,
             one,
             para_orb.desc,
@@ -602,11 +543,17 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             one,
             para_orb.desc);
 
-    assert(para_orb.nrow>0);
-
-    int* ipiv = new int[para_orb.nrow];
+    // PZGETRF uses LOCr(M) + MB entries, independent of the local column count.
+    std::vector<int> ipiv(ModuleBase::lu_pivots(para_orb.nrow, para_orb.desc[4]));
     int info = 0;
-    ScalapackConnector::getrf(occBands, occBands, out_matrix, one, one, para_orb.desc, ipiv, &info);
+    ScalapackConnector::getrf(occBands, occBands, out_matrix, one, one, para_orb.desc, ipiv.data(), &info);
+
+    int invalid = info != 0;
+    MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, DIAG_WORLD);
+    if (invalid)
+    {
+        ModuleBase::WARNING_QUIT("det_berryphase", "Failed LU or singular occupied overlap in Berry link.");
+    }
 
     for (int i = 0; i < occBands; i++) // global
     {
@@ -625,7 +572,6 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             }
         }
     }
-    delete[] ipiv;
 #endif
     delete[] midmatrix;
     delete[] C_matrix;
@@ -635,6 +581,10 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     // note: the mpi uses MPI_COMMON_WORLD,so you must make the GlobalV::KPAR = 1.
     std::complex<double> result;
     MPI_Allreduce(&det, &result, 1, MPI_DOUBLE_COMPLEX, MPI_PROD, DIAG_WORLD);
+    if (!(std::abs(result) > 0.) || !std::isfinite(std::abs(result)))
+    {
+        ModuleBase::WARNING_QUIT("det_berryphase", "Undefined phase of zero or non-finite determinant.");
+    }
     return result;
 #endif
 

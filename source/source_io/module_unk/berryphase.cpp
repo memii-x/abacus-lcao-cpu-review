@@ -1,3 +1,5 @@
+#include "berry_spin.h"
+#include "berry_strings.h"
 #include "berryphase.h"
 
 #include "source_base/module_external/lapack_connector.h"
@@ -25,7 +27,9 @@ berryphase::~berryphase()
 
 void berryphase::get_occupation_bands()
 {
-    double occupied_bands = static_cast<double>(PARAM.inp.nelec / ModuleBase::DEGSPIN);
+    const auto& input = PARAM.inp;
+    const bool spinor = input.basis_type == "lcao" && input.nspin == 4;
+    double occupied_bands = input.nelec / (spinor ? 1.0 : ModuleBase::DEGSPIN);
     if ((occupied_bands - std::floor(occupied_bands)) > 0.0)
     {
         occupied_bands = std::floor(occupied_bands) + 1.0;
@@ -40,6 +44,42 @@ void berryphase::get_occupation_bands()
 }
 
 #ifdef __LCAO
+void berryphase::set_occupations(const ModuleBase::matrix& weights, const K_Vectors& kv,
+                                 int spins, double electrons)
+{
+    const int channels = spins == 2 ? 2 : 1;
+    occupied.assign(channels, -1);
+    const int nk = kv.get_nks();
+    bool valid = nk > 0 && nk == kv.get_nkstot() && nk == weights.nr
+              && int(kv.wk.size()) >= nk && nk % channels == 0;
+    for (int k = 0; valid && k < nk; ++k)
+    {
+        const int spin = k / (nk / channels);
+        if (!(kv.wk[k] > 0.) || (channels == 2 && (int(kv.isk.size()) <= k || kv.isk[k] != spin)))
+        {
+            valid = false;
+            break;
+        }
+        int n = 0;
+        for (int b = 0; b < weights.nc; ++b)
+        {
+            const double f = weights(k,b) / kv.wk[k];
+            if (std::abs(f-1.) < 1.e-7 && b == n) { ++n; }
+            else if (!(std::abs(f) < 1.e-7)) { valid = false; break; }
+        }
+        if (occupied[spin] >= 0 && occupied[spin] != n) { valid = false; }
+        occupied[spin] = n;
+    }
+    const int bands = occupied.front() + (channels == 2 ? occupied.back() : 0);
+    valid = valid && bands > 0 && std::abs(electrons - (spins == 1 ? 2 : 1)*bands) < 1.e-7;
+    if (!valid)
+    {
+        ModuleBase::WARNING_QUIT("Berry phase", "Need a complete mesh and constant integer occupied subspace per spin.");
+    }
+    std::printf("CPU_BERRY occupied=%d second=%d spin=%d\n", occupied.front(),
+                channels == 2 ? occupied.back() : -1, spins);
+}
+
 void berryphase::lcao_init(const UnitCell& ucell,
                            const Grid_Driver& gd,
                            const K_Vectors& kv,
@@ -232,6 +272,17 @@ double berryphase::stringPhase(const UnitCell& ucell,
     ModuleBase::Vector3<double> G(0.0, 0.0, 0.0);
     ModuleBase::Vector3<double> dk = kv.kvec_c[k_index[index_str][1]] - kv.kvec_c[k_index[index_str][0]];
 
+#ifdef __LCAO
+    // A one-point string closes across the Brillouin zone, not at dk=0.
+    if (paraV && nppstr == 2)
+    {
+        const ModuleBase::Vector3<double> axes[] = {
+            {ucell.G.e11, ucell.G.e12, ucell.G.e13},
+            {ucell.G.e21, ucell.G.e22, ucell.G.e23},
+            {ucell.G.e31, ucell.G.e32, ucell.G.e33}};
+        dk = axes[direction-1];
+    }
+#endif
     for (int k_start = 0; k_start < (nppstr - 1); k_start++)
     {
         ik_1 = k_index[index_str][k_start];
@@ -328,13 +379,7 @@ double berryphase::stringPhase(const UnitCell& ucell,
 #ifdef __LCAO
         else if (PARAM.inp.basis_type == "lcao")
         {
-            if (PARAM.inp.nspin != 4)
-            {
-                zeta = zeta * lcao_method.det_berryphase(ucell,ik_1, ik_2, dk, nbands, *(this->paraV), psi_in, kv);
-            }
-            else
-            {
-            }
+            zeta *= lcao_method.det_berryphase(ucell, ik_1, ik_2, dk, nbands, *paraV, psi_in, kv);
         }
 #endif
     }
@@ -352,6 +397,8 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
                              const ModulePW::PW_Basis_K* wfcpw,
                              const K_Vectors& kv)
 {
+    const auto& input = PARAM.inp;
+    const int spins = input.nspin;
     std::complex<double> cave = 0.0;
 
     std::vector<double> phik(total_string);
@@ -365,22 +412,54 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
     for (int istring = 0; istring < total_string; istring++)
     {
         wistring[istring] = 1.0 / total_string;
-        if (PARAM.inp.nspin == 2) {
+        if (spins == 2) {
             wistring[istring] = wistring[istring] * 2;
         }
     }
 
+    std::vector<int> columns(total_string, nbands);
+    const bool paired = input.basis_type == "lcao" && spins == 2;
+#ifdef __LCAO
+    if (paired && occupied.size() == 2)
+    {
+        for (int i = 0; i < total_string; ++i) { columns[i] = occupied[i >= total_string/2]; }
+    }
+#endif
+    bool local = false;
+#if defined(__LCAO) && defined(__MPI)
+    if (paraV && psi_in && input.basis_type == "lcao")
+    {
+        local = berry_local::evaluate(ucell, *paraV, *psi_in, kv, lcao_method, paraV->desc[2],
+                                      nbands, columns, spins, k_index, nppstr-1, phik);
+        if (!local && ModuleBase::cpu_scf_mode("on")) { std::printf("CPU_BERRY distributed=1\n"); }
+    }
+#endif
     for (int istring = 0; istring < total_string; istring++)
     {
-        phik[istring] = stringPhase(ucell,istring, nbands, npwx, psi_in, rhopw, wfcpw, kv);
+        if (!local)
+        {
+            phik[istring] = columns[istring] == 0 ? 0. :
+                stringPhase(ucell, istring, columns[istring], npwx, psi_in, rhopw, wfcpw, kv);
+        }
+    }
+    // Two spin determinants belong to one transverse string. Its weight
+    // is 2/total_string, already set above. Combine before choosing the branch.
+    if (paired) { berry_local::combine_spins(phik); }
+    const int samples = int(phik.size());
+    for (int istring = 0; istring < samples; ++istring)
+    {
         // transfer phase to complex number
         cphik[istring] = std::complex<double>(cos(phik[istring]), sin(phik[istring]));
         cave = cave + std::complex<double>(wistring[istring], 0.0) * cphik[istring];
     }
 
+    if (input.basis_type == "lcao" && !(std::abs(cave) > 1.e-12))
+    {
+        ModuleBase::WARNING_QUIT("Berry phase", "No well-defined mean phase of the polarization strings.");
+    }
     double theta0 = atan2(cave.imag(), cave.real());
     double dtheta = 0.0;
-    for (int istring = 0; istring < total_string; istring++)
+    for (int istring = 0; istring < samples; istring++)
     {
         cphik[istring] = cphik[istring] / cave;
         dtheta = atan2(cphik[istring].imag(), cphik[istring].real());
@@ -388,21 +467,21 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
         phik_ave = phik_ave + wistring[istring] * phik[istring];
     }
 
-    if (PARAM.inp.nspin == 1)
+    if (spins == 1)
     {
         pdl_elec_tot = 2 * phik_ave;
     }
-    else if (PARAM.inp.nspin == 2 || PARAM.inp.nspin == 4)
+    else if (spins == 2 || spins == 4)
     {
         pdl_elec_tot = phik_ave;
     }
 
-    if (PARAM.inp.nspin == 1) // remap to [-1,1]
+    if (spins == 1) // remap to [-1,1]
     {
         pdl_elec_tot = pdl_elec_tot - 2.0 * round(pdl_elec_tot / 2.0);
         mod_elec_tot = 2;
     }
-    else if (PARAM.inp.nspin == 2 || PARAM.inp.nspin == 4) // remap to [-0.5,0.5]
+    else if (spins == 2 || spins == 4) // remap to [-0.5,0.5]
     {
         pdl_elec_tot = pdl_elec_tot - 1.0 * round(pdl_elec_tot / 1.0);
         mod_elec_tot = 1;
@@ -417,7 +496,13 @@ void berryphase::Macroscopic_polarization(const UnitCell& ucell,
                                           const ModulePW::PW_Basis_K* wfcpw,
                                           const K_Vectors& kv)
 {
-    get_occupation_bands();
+#ifdef __LCAO
+    if (!occupied.empty()) { occ_nbands = *std::max_element(occupied.begin(), occupied.end()); }
+    else
+#endif
+    {
+        get_occupation_bands();
+    }
 
     GlobalV::ofs_running << "\n\n\n\n";
     GlobalV::ofs_running << " >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>" << std::endl;
