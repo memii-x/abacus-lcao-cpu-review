@@ -1,3 +1,5 @@
+#include "source_base/cpu_scf.h"
+#include <cstdio>
 #include "hsolver_lcao.h"
 
 #include "source_base/matrix_block.h"
@@ -208,6 +210,13 @@ void HSolverLCAO<T>::parakSolve(HSMatrix<T>& hs,
     int nrow = this->ParaV->get_global_row_size();
     int nb2d = this->ParaV->get_block_size();
     k2d.set_para_env(psi.get_nk(), nrow, nb2d, this->world_nproc, this->world_rank, nspin);
+    if (ModuleBase::cpu_grid_requested())
+    {
+        static const int reported = std::printf("CPU_DIAG rank=%d kpar=%d pool=%d local_k=%d\n",
+                                                 this->world_rank, k2d.get_kpar(), k2d.get_my_pool(),
+                                                 k2d.get_pKpoints()->nks_pool[k2d.get_my_pool()]);
+        (void)reported;
+    }
     /// set psi_pool
     const int zero = 0;
     int coord_col = k2d.get_p2D_pool()->get_coord_col();

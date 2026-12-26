@@ -1,3 +1,7 @@
+#include "source_base/parallel_reduce.h"
+#include "lcao_grid.h"
+#include "source_hamilt/module_xc/xc_functional.h"
+#include <cstdio>
 #include "esolver_ks_lcao.h"
 #include "source_base/module_external/blacs_connector.h"
 #include "source_cell/module_neighbor/sltk_atom_arrange.h"
@@ -149,6 +153,12 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell& ucell, const int istep)
         PARAM.globalv.domag,
         this->inp_->device == "gpu",
         this->inp_->nstream));
+    // GintInfo owns a single geometry. Replan with the new search result
+    // before publishing it to any ordinary KS reader, including MD and NSCF.
+    if (this->inp_->esolver_type == "ksdft")
+    {
+        prepare_lcao_grid(*gint_info_, this->gd, istep, *this->pw_rho, this->chr.nrxx);
+    }
     ModuleGint::Gint::set_gint_info(gint_info_.get());
 
     // 7) For each atom, calculate the adjacent atoms in different cells
