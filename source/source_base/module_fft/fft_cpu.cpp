@@ -1,4 +1,5 @@
 #include "fft_cpu.h"
+#include "fft_line_batch.h"
 #include "../cpu_scf.h"
 #include "fftw3.h"
 #include <cstdio>
@@ -56,7 +57,7 @@ template <class Batch>
 void plan_lines(Batch& plans, std::complex<double>* input, int length, int count,
                 int stride, int distance, int width)
 {
-    if (count <= width || length < 1) { return; }
+    if (width < 1 || count <= width || length < 1) { return; }
     auto* data = reinterpret_cast<fftw_complex*>(input);
     for (int tail = 0; tail < 2; ++tail)
     {
@@ -79,7 +80,11 @@ void execute_lines(const fftw_plan* plans, int width, int count, int distance, s
     static const int reported = std::fprintf(stderr, "CPU_FFT executing=lines width=%d count=%d\n", width, count);
     (void)reported;
 #if defined(_OPENMP) && !defined(__KML)
-#pragma omp parallel for schedule(static)
+    const int chunks = count / width + (count % width != 0);
+    const int capacity = omp_get_max_threads();
+    const int team = chunks < capacity ? chunks : capacity;
+    const bool split = team > 1 && !omp_in_parallel();
+#pragma omp parallel for schedule(static) num_threads(team) if(split)
 #endif
     for (int first = 0; first < count; first += width)
     {
@@ -347,8 +352,12 @@ void FFT_CPU<double>::setupFFT()
 #if defined(_OPENMP) && !defined(__KML)
     if (cpu_scf_mode("on") && !gamma_only && xprime && omp_get_max_threads() > 1)
     {
-        plan_lines(x_lines_, z_auxr, nx, npy, npy, 1, npy >= 4096 ? 256 : 64);
-        plan_lines(z_lines_, z_auxg, nz, ns, 1, nz, 64);
+        const int threads = omp_get_max_threads();
+        const int preferred_x = npy >= 4096 ? 256 : 64;
+        const int x_width = fft_line_batch(nx, npy, threads, preferred_x);
+        const int z_width = fft_line_batch(nz, ns, threads, 64);
+        plan_lines(x_lines_, z_auxr, nx, npy, npy, 1, x_width);
+        plan_lines(z_lines_, z_auxg, nz, ns, 1, nz, z_width);
         std::fprintf(stderr, "CPU_FFT_PLAN nx=%d ny=%d nz=%d planes=%d sticks=%d xwidth=%d zwidth=%d\n",
                      nx, ny, nz, nplane, ns, x_lines_.width, z_lines_.width);
     }
