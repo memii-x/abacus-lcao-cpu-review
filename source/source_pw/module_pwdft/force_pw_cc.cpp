@@ -1,4 +1,8 @@
+#include "source_base/cpu_scf.h"
 #include "force_phases.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "force_pw.h"
 #include "source_estate/module_charge/radial_table.h"
 #include "stress_func.h"
@@ -185,7 +189,8 @@ void Forces<FPTYPE, Device>::cal_force_cc_phased(ModuleBase::matrix& forcecc,
     double* force_it_d = force_d;
     const bool reuse = this->device == base_device::CpuDevice && module_charge::radial::requested(*rho_basis);
 #ifdef _OPENMP
-    const bool split_atoms = phases != nullptr;
+    const bool split_atoms = ModuleBase::cpu_scf_mode("on") && !omp_in_parallel();
+#endif
     for (int it = 0; it < ucell_in.ntype; ++it)
     {
         if (ucell_in.atoms[it].ncpp.nlcc)
