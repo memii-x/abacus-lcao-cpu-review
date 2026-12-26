@@ -6,7 +6,9 @@
 
 ### 快速编译与验证
 
-在具备 C++ 编译器、CMake、Ninja、MPI、BLAS/LAPACK、ScaLAPACK、FFTW3、Libxc 和 Python 3 的 Linux 环境，从仓库根目录执行。测试需要同一节点上 4 个 MPI 进程，每进程 2 个 OpenMP 线程。所有输入和赝势、轨道都来自本仓库。
+在具备 C++ 编译器、CMake、Ninja、MPI、BLAS/LAPACK、ScaLAPACK、FFTW3、Libxc 和 Python 3 的 Linux 环境，从仓库根目录执行。测试输入、赝势和轨道都来自本仓库。
+
+**日常计算可按算例选择 MPI 进程数和 OpenMP 线程数。** 下面的回归测试在单节点上验证，脚本固定启动 4 个 MPI 进程，按这 4 个进程检查网格分配和数据交换。每个进程默认用 2 个线程，可通过 `OMP_NUM_THREADS` 调整。
 
 ```bash
 BUILD_JOBS=4 bash tools/cpu_scf/build.sh ../build-cpu
