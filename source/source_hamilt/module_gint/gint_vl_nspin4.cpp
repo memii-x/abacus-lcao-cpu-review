@@ -1,3 +1,5 @@
+#include <cstdio>
+#include "scalar_grid.h"
 #include "source_base/global_function.h"
 #include "source_hamilt/module_hcontainer/hcontainer.h"
 #include "gint_common.h"
@@ -12,7 +14,15 @@ void Gint_vl_nspin4::cal_gint()
     ModuleBase::TITLE("Gint", "cal_gint_vl");
     ModuleBase::timer::start("Gint", "cal_gint_vl");
     init_hr_gint_();
-    cal_hr_gint_();
+    const auto* plan = gint_info_->scalar_grid(hr_gint_part_.front());
+    if (plan && plan->potential(vr_eff_.data(), dr3_, hr_gint_part_.data(), nspin_))
+    {
+        std::printf("CPU_GRID_CALL potential=panels channels=4\n");
+    }
+    else
+    {
+        cal_hr_gint_();
+    }
     merge_hr_part_to_hR(hr_gint_part_, hR_, *gint_info_);
     ModuleBase::timer::end("Gint", "cal_gint_vl");
 }

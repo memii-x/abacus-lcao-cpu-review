@@ -63,7 +63,7 @@ void Gint_vl::cal_gint_impl_()
     if (gint_info_->get_exec_precision() == GintPrecision::fp64)
     {
         const auto* plan = gint_info_->scalar_grid(hr_gint);
-        if (plan && plan->potential(vr_eff_, dr3_, hr_gint))
+        if (plan && plan->potential(&vr_eff_, dr3_, &hr_gint, 1))
         {
             std::printf("CPU_GRID_CALL potential=panels\n");
             compose_hr_gint(hr_gint);

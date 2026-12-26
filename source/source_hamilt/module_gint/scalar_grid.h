@@ -17,8 +17,8 @@ class ScalarGrid
     ~ScalarGrid();
     using Bank = hamilt::HContainer<double>;
     static std::shared_ptr<ScalarGrid> build(GintInfo& info, const Bank& bank);
-    bool density(const Bank& dm, double* rho) const;
-    bool potential(const double* v, double dr3, Bank& hr) const;
+    bool density(const std::vector<Bank>& dm, const std::vector<double*>& rho) const;
+    bool potential(const double* const* v, double dr3, Bank* hr, int components) const;
 
   private:
     struct Tile;

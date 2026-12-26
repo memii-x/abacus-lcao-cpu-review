@@ -217,24 +217,36 @@ std::shared_ptr<ScalarGrid> ScalarGrid::build(GintInfo& info, const Bank& bank)
     catch (const std::bad_alloc&) { return nullptr; }
 }
 
-bool ScalarGrid::density(const Bank& dm, double* rho) const
+bool ScalarGrid::density(const std::vector<Bank>& dm, const std::vector<double*>& rho) const
 {
-    if (dm.get_nnr() != elements_) { return false; }
+    if (dm.empty() || dm.size() != rho.size()) { return false; }
+    for (const auto& part : dm)
+    {
+        if (part.get_nnr() != elements_ || !part.get_wrapper()) { return false; }
+    }
+    // Validate and reserve the whole call before modifying any output.
     std::unique_ptr<double[]> work(new (std::nothrow) double[stride_ * workers_]);
     if (!work) { return false; }
     ModuleBase::timer::start("ScalarGrid", "density");
 #pragma omp parallel for num_threads(workers_) schedule(dynamic)
     for (int i = 0; i < static_cast<int>(tiles_.size()); ++i)
     {
-        tiles_[i].contract(dm.get_wrapper(), work.get() + stride_ * worker_id(), rho);
+        double* scratch = work.get() + stride_ * worker_id();
+        for (std::size_t spin = 0; spin < dm.size(); ++spin)
+        {
+            tiles_[i].contract(dm[spin].get_wrapper(), scratch, rho[spin]);
+        }
     }
     ModuleBase::timer::end("ScalarGrid", "density");
     return true;
 }
 
-bool ScalarGrid::potential(const double* v, double dr3, Bank& hr) const
+bool ScalarGrid::potential(const double* const* v, double dr3, Bank* hr, int components) const
 {
-    if (hr.get_nnr() != elements_) { return false; }
+    for (int spin = 0; spin < components; ++spin)
+    {
+        if (hr[spin].get_nnr() != elements_ || !hr[spin].get_wrapper() || !v[spin]) { return false; }
+    }
     std::unique_ptr<double[]> work(new (std::nothrow) double[stride_ * workers_]);
     std::unique_ptr<double[]> partial(new (std::nothrow) double[elements_ * workers_]);
     if (!work || !partial) { return false; }
@@ -246,18 +258,24 @@ bool ScalarGrid::potential(const double* v, double dr3, Bank& hr) const
         active = omp_get_num_threads();
 #endif
         double* out = partial.get() + elements_ * worker_id();
-        std::fill_n(out, elements_, 0.);
+        double* scratch = work.get() + stride_ * worker_id();
+        // Reuse the same thread-private matrix for all Pauli components.
+        // The implicit barrier after the reduction protects the next clear.
+        for (int spin = 0; spin < components; ++spin)
+        {
+            std::fill_n(out, elements_, 0.);
 #pragma omp for schedule(dynamic)
-        for (int i = 0; i < static_cast<int>(tiles_.size()); ++i)
-        {
-            tiles_[i].integrate(v, dr3, work.get() + stride_ * worker_id(), out);
-        }
+            for (int i = 0; i < static_cast<int>(tiles_.size()); ++i)
+            {
+                tiles_[i].integrate(v[spin], dr3, scratch, out);
+            }
 #pragma omp for schedule(static)
-        for (std::size_t i = 0; i < elements_; ++i)
-        {
-            double sum = 0.0;
-            for (int j = 0; j < active; ++j) { sum += partial[j * elements_ + i]; }
-            hr.get_wrapper()[i] += sum;
+            for (std::size_t i = 0; i < elements_; ++i)
+            {
+                double sum = 0.0;
+                for (int j = 0; j < active; ++j) { sum += partial[j * elements_ + i]; }
+                hr[spin].get_wrapper()[i] += sum;
+            }
         }
     }
     ModuleBase::timer::end("ScalarGrid", "potential");
