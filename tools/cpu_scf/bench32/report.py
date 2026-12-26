@@ -15,7 +15,67 @@ def require(condition, where, what):
         raise ValueError(f"{where}: {what}")
 
 
-def check_paths(log, directory, case, mode, steps):
+def check_owners(state, directory, case, boxes, columns, costs):
+    """Require a cost-winning partition with complete, disjoint ownership."""
+    by_rank = sorted(boxes, key=lambda item: int(item["rank"]))
+    if costs:
+        scores = {v["layout"]: float(v["delta"]) for v in costs}
+        layout = "columns" if columns else "rectangle"
+        require(len(scores) == len(costs) and scores.get("native") == 0
+                and all(map(math.isfinite, scores.values())) and scores.get(layout, 0) < 0
+                and math.isclose(scores[layout], min(scores.values()), rel_tol=1e-8)
+                and all(b.get("layout") == layout for b in boxes), directory, "cost and ownership disagree")
+    else:
+        require(all("layout" not in b for b in boxes) and bool(columns) == (case == "si32"),
+                directory, "incomplete plan or unexpected legacy route")
+
+    def dims(label):
+        match = re.search(re.escape(label) + r"\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)\s*\]", state)
+        require(match is not None, directory, "missing " + label)
+        return tuple(map(int, match.groups()))
+
+    nx, ny, nz = dims("FFT (big) grid for charge/potential")
+    bz = dims("Division for big FFT grid")[2]
+    ntotal = nx * ny * nz
+    require(sum(int(b["old_hits"]) for b in boxes) <= ntotal, directory, "grid size")
+    if case == "si32":
+        require(sum(int(b["old_hits"]) for b in boxes) == ntotal, directory, "bulk mesh coverage")
+    if columns:
+        # Storage may overlap on a boundary plane. Ownership cannot.
+        require([int(c["rank"]) for c in columns] == list(range(4)), directory, "column owners")
+        begin = 0
+        for cut, box in zip(columns, by_rank):
+            end = int(cut["past"])
+            live = int(box["new_hits"])
+            capacity = (end - begin) * ny
+            require(int(cut["first"]) == begin and end > begin
+                    and int(box["grid_begin"]) == begin // nx * bz
+                    and int(box["grid_end"]) == ((end - 1) // nx + 1) * bz
+                    and int(box["x_count"]) == nx and int(box["y_count"]) == ny
+                    and int(box["x_first"]) == int(box["y_first"]) == 0
+                    and 0 < live <= capacity and (case != "si32" or live == capacity),
+                    directory, "missing or duplicated columns")
+            begin = end
+        require(begin == nx * nz, directory, "incomplete final column")
+        return
+
+    regions = []
+    for box in by_rank:
+        x, y, z = (int(box[k]) for k in ("x_first", "y_first", "grid_begin"))
+        u = x + int(box["x_count"])
+        v = y + int(box["y_count"])
+        w = int(box["grid_end"])
+        require(0 <= x < u <= nx and 0 <= y < v <= ny and 0 <= z < w <= nz * bz
+                and z % bz == w % bz == 0 and 0 < int(box["new_hits"]) <= (u-x)*(v-y)*(w-z)//bz,
+                directory, "invalid integration rectangle")
+        region = ((x, u), (y, v), (z, w))
+        for prior in regions:
+            require(any(hi <= lo2 or hi2 <= lo for (lo, hi), (lo2, hi2) in zip(region, prior)),
+                    directory, "overlapping integration rectangles")
+        regions.append(region)
+
+
+def check_paths(log, directory, case, mode, steps, state):
     pins = re.findall(r"PIN rank=(\d+) cpu=(\d+),(\d+)", log)
     require(sorted(int(r) for r, _, _ in pins) == list(range(4))
             and len({i for _, a, b in pins for i in (a, b)}) == 8, directory, "binding")
@@ -42,21 +102,11 @@ def check_paths(log, directory, case, mode, steps):
             require(sum(old) == sum(new), directory, "inconsistent grid " + name)
             if name == "work":
                 require(max(new) < max(old), directory, "no peak reduction")
-    if mapped and case == "si32":
-        # The dense bulk fixture covers every y column. Adjacent ranks can
-        # store the same boundary plane, but must integrate disjoint columns.
-        require([int(cut["rank"]) for cut in columns] == list(range(4)),
-                directory, "missing boundary column owners")
-        by_rank = sorted(boxes, key=lambda box: int(box["rank"]))
-        begin = 0
-        for cut, box in zip(columns, by_rank):
-            end = int(cut["past"])
-            require(int(cut["first"]) == begin and end > begin
-                    and (end - begin) * int(box["y_count"]) == int(box["new_hits"]),
-                    directory, "missing or duplicated columns")
-            begin = end
+    costs = records("CPU_GRID_COST")
+    if mapped:
+        check_owners(state, directory, case, boxes, columns, costs)
     else:
-        require(not columns, directory, "unexpected boundary split")
+        require(not columns and not costs and not boxes, directory, "unexpected partition")
     exchanges = records("CPU_GRID_EXCHANGE")
     expected = 4 if mapped else 0
     require(sorted(int(x["rank"]) for x in exchanges) == list(range(expected))
@@ -109,7 +159,7 @@ def read_run(directory, rep, case, mode):
                 grid=round(vl + rho, 3), outer=round(outer, 3),
                 force=seconds("ESolver_KS_LCAO.cal_force"), runner=seconds("ESolver_KS.runner"),
                 total=seconds("run.total"), wall=meta["wall_s"], energy=energy,
-                **check_paths(log, directory, case, mode, steps),
+                **check_paths(log, directory, case, mode, steps, state),
                 inputs=meta["inputs"], binary=meta["binary_sha256"], forces=forces)
 
 
