@@ -8,7 +8,7 @@
 BUILD_JOBS=4 bash tools/cpu_scf/bench32.sh ../cpu32
 ```
 
-文件夹 `../cpu32` 须尚不存在，父目录须存在。脚本在新目录建立本地基线副本，记录 `revisions.txt`，保存两份构建日志和二进制 SHA-256。可在末尾追加两个版本共用的 CMake 参数，例如 `-DLibxc_DIR=/path/to/Libxc`。有现成的两份可执行文件时，按优化版、独立原版、全新结果目录的顺序执行。
+文件夹 `../cpu32` 须尚不存在，父目录须存在。脚本在新目录建立本地基线副本，记录 `revisions.txt`，保存两份构建日志和二进制 SHA-256。可在末尾追加两个版本共用的 CMake 参数，例如 `-DLibxc_DIR=/path/to/Libxc`。有现成的两份可执行文件时，按优化版、独立基线、全新结果目录的顺序执行。
 
 ```bash
 python3 -B tools/cpu_scf/bench32/run.py \
@@ -32,6 +32,8 @@ python3 -B tools/cpu_scf/bench32/run.py \
 
 ## 参考数据
 
-[measured.csv](measured.csv) 是首页计时表使用的两轮记录。原版为 `c10318040`，优化版为 `b92e4740e`。Ubuntu 22.04 WSL、GCC 11、Open MPI 4.1.2、OpenBLAS、ScaLAPACK、FFTW3、Libxc，Release 构建，C 和 C++ 均使用 `-march=x86-64-v3`。不同机器可使用默认编译选项，保持两个版本一致。参考机上逻辑 CPU 0 至 7 对应四个物理核心的八个硬件线程。
+[measured.csv](measured.csv) 是首页计时表使用的两轮记录。数值基线为 `985dd60a`，优化版为 `a2efda4a`。Ubuntu 22.04 WSL、GCC 11、Open MPI 4.1.2、OpenBLAS、ScaLAPACK、FFTW3、Libxc，Release 构建，C 和 C++ 均使用 `-march=x86-64-v3`。不同机器可使用默认编译选项，保持两个版本一致。参考机上逻辑 CPU 0 至 7 对应四个物理核心的八个硬件线程。
 
-体相与单层各模式分别收敛于 13 轮和 20 轮。相对同轮基线最大总能差 1.62×10⁻¹⁰ eV 以内，力在打印精度内相同，电荷系数最大差低于 3.76×10⁻¹⁵。新测试的 `runs.csv` 另含 `dRhoG` 列。
+体相与单层各模式分别收敛于 13 轮和 19 轮。相对同轮基线最大总能差约 4.15e-10 eV，最大力分量差 1e-10 eV/Å（按打印精度），复数电荷系数最大差约 7.99e-15（存档单位）。
+
+早期 [d2a9a8b 的记录](https://github.com/memii-x/abacus-lcao-cpu-review/tree/d2a9a8b2b34c881a0a7180711f299d08048e7b38/tools/cpu_scf/bench32) 使用未修正的两版程序。在 GCC 11.4、`-O3 -march=x86-64-v3` 的独立高斯函数检验中，两者的四阶球贝塞尔变换最大误差均约 0.12。修正后该误差降至 5×10⁻¹⁶ 以内。基准脚本与本表使用统一修正，不把修正本身计作加速。

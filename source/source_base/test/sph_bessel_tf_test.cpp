@@ -161,7 +161,11 @@ TEST_F(SphericalBesselTransformTest, HigherOrderGaussian)
             g_ref[i] = std::pow(k, l) * std::exp(-0.25 * k * k) / std::pow(2.0, l + 1.5);
         }
         transformer.radrfft(l, n, cutoff, f, g);
-        EXPECT_LT(max_diff(n, g_ref, g), tol) << "l = " << l;
+        for (int i = 0; i < n; ++i)
+        {
+            ASSERT_TRUE(std::isfinite(g[i])) << "l = " << l << ", i = " << i;
+            EXPECT_NEAR(g[i], g_ref[i], tol) << "l = " << l << ", i = " << i;
+        }
     }
 }
 
