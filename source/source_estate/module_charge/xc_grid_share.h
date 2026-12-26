@@ -50,7 +50,6 @@ class XCGridScope
                     {
                         field.resize(pw.nmaxgr);
                         spectrum.resize(pw.nmaxgr);
-                        z.resize(pw.nrxx);
                     }
                 }
             }
@@ -62,7 +61,11 @@ class XCGridScope
     XCGridScope& operator=(const XCGridScope&) = delete;
     ~XCGridScope() { slot() = previous_; }
     static XCGridScope* current() { return slot(); }
-    bool paired() const { return paired_; }
+    template<class Density>
+    bool matches(const Density* charge) const
+    {
+        return paired_ && charge == charge_ && charge->rhopw == grid_;
+    }
 
     Complex* hartree_target(const ModulePW::PW_Basis* grid, const UnitCell* cell,
                             const double* rho, int nspin)
@@ -93,7 +96,6 @@ class XCGridScope
 
     std::vector<Complex> field;
     std::vector<Complex> spectrum;
-    std::vector<double> z;
 
     // A full complex PW layout assigns each entire (x,y) stick to one
     // rank. Each record holds count, lowest z and highest z, in signed

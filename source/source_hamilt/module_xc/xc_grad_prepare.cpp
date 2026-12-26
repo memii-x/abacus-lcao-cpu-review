@@ -66,7 +66,41 @@ void gradcorr_prepare_rho(
         buf.h1.resize(rhopw->nrxx);
     }
 
-    XC_Functional::grad_rho(buf.rhogsum1.data(), buf.gdr1.data(), rhopw, ucell->tpiba);
+    auto* pair = scalar && fac == 1.0 ? grid->derivative_pair(chr, rhopw, ucell) : nullptr;
+    if (!pair)
+    {
+        XC_Functional::grad_rho(buf.rhogsum1.data(), buf.gdr1.data(), rhopw, ucell->tpiba);
+    }
+    else
+    {
+        using Complex = std::complex<double>;
+        auto* work = pair->field.data();
+        const double scale = ucell->tpiba;
+        // The Hermitian spectra for dx and dy share one complex inverse FFT.
+#pragma omp parallel for schedule(static)
+        for (int g = 0; g < rhopw->npw; ++g)
+        {
+            const auto& a = rhopw->gcar[g];
+            work[g] = Complex(-a.y, a.x) * buf.rhogsum1[g];
+        }
+        rhopw->recip2real(work, work);
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < rhopw->nrxx; ++i)
+        {
+            buf.gdr1[i].x = work[i].real() * scale;
+            buf.gdr1[i].y = work[i].imag() * scale;
+        }
+#pragma omp parallel for schedule(static)
+        for (int g = 0; g < rhopw->npw; ++g)
+        {
+            work[g] = Complex(0.0, rhopw->gcar[g].z) * buf.rhogsum1[g];
+        }
+        rhopw->recip2real(work, work);
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < rhopw->nrxx; ++i) { buf.gdr1[i].z = work[i].real() * scale; }
+        static const int reported = std::printf("CPU_XC paired=gradient\n");
+        (void)reported;
+    }
 
     if(need_laplacian)
     {
