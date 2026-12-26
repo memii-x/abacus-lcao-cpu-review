@@ -1,5 +1,9 @@
 #include "source_base/cpu_scf.h"
 #include "density_matrix.h"
+#include "dmr_phases.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "source_base/libm/libm.h"
 #include "source_base/tool_title.h"
@@ -21,49 +25,12 @@ void accumulate_dmr(
     const char* func_name)
 {
     const int ld_hk = dm.pv->nrow;
-    // A phase depends on k and the complete signed lattice vector, never on the
-    // orbital pair. Keep only this transform's values and bound table storage.
-    using Image = ModuleBase::Vector3<int>;
-    std::map<Image, std::vector<TK>> table;
     const int first_k = ik_in < 0 ? 0 : ik_in;
     const int last_k = ik_in < 0 ? dm._nk : ik_in + 1;
     const int width = last_k - first_k;
-    bool reuse = ModuleBase::cpu_scf_mode("on") && width > 0 && dm.spin_mult > 0
-              && dmR_out[0]->size_atom_pairs() > 1 && phase_hybrid.empty();
-    std::size_t images = 0;
-    const auto capacity = (8u << 20) / (96 + sizeof(TK) * std::size_t(width));
-    for (int spin = 0; reuse && spin < dm.spin_mult; ++spin)
-    {
-        auto* bank = dmR_out[spin];
-        for (int i = 0; reuse && i < bank->size_atom_pairs(); ++i)
-        {
-            auto& pair = bank->get_atom_pair(i);
-            for (int j = 0; j < pair.get_R_size(); ++j)
-            {
-                ++images;
-                table[pair.get_R_index(j)];
-                if (table.size() > capacity) { reuse = false; break; }
-            }
-        }
-    }
-    reuse = reuse && images > table.size();
-    if (reuse)
-    {
-        for (auto& entry : table)
-        {
-            const auto& r = entry.first;
-            const ModuleBase::Vector3<double> dr(r[0], r[1], r[2]);
-            entry.second.resize(width);
-            for (int k = first_k; k < last_k; ++k)
-            {
-                double sine, cosine;
-                ModuleBase::libm::sincos((dm._kvec_d[k] * dr) * ModuleBase::TWO_PI, &sine, &cosine);
-                entry.second[k-first_k] = TK(cosine, sine);
-            }
-        }
-        std::printf("CPU_DMR phases=%zu images=%zu k=%d\n", table.size(), images, width);
-    }
-    const auto& phases = table;
+    const bool enabled = ModuleBase::cpu_scf_mode("on") && phase_hybrid.empty();
+    std::size_t hits = 0;
+    std::size_t misses = 0;
     for (int is = 1; is <= dm.spin_mult; ++is)
     {
         const int ik_begin = dm._nk * (is - 1); // jump dm._nk for spin_down if nspin==2
@@ -80,60 +47,77 @@ void accumulate_dmr(
         // corresponds to a 2x2 spin block, so rows/cols step by 2 (physical spin
         // dimension), and each block is transformed to Pauli components
         // (rho_0, rho_x, rho_y, rho_z)
+        // The table is filled on first use, in parallel with the existing
+        // pair loop. Reuse the scratch vectors across a worker's pairs.
+        const bool cacheable = enabled && dmr_spin->size_atom_pairs() > 1;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel reduction(+:hits,misses)
 #endif
-        for (int i = 0; i < dmr_spin->size_atom_pairs(); ++i)
         {
-            hamilt::AtomPair<TR_out>& atom_pair = dmr_spin->get_atom_pair(i);
-            const DmrBlock block = get_dmr_block(dm.pv, atom_pair.get_atom_i(), atom_pair.get_atom_j());
-
-            // precompute k-phase factors and collect DMR block pointers
+            std::size_t budget = cacheable ? (8u << 20) : 0;
+#ifdef _OPENMP
+            budget /= omp_get_num_threads();
+#endif
+            ImagePhases<TK> cache(dm._kvec_d, first_k, width, budget);
             std::vector<std::vector<TK>> kphase_vec;
             std::vector<TR_out*> dmr_mats;
-            if (block.nrows == 0 || block.ncols == 0) { continue; }
-            if (reuse)
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic)
+#endif
+            for (int i = 0; i < dmr_spin->size_atom_pairs(); ++i)
             {
-                const int count = atom_pair.get_R_size();
-                kphase_vec.resize(dm._nk);
-                for (int k = first_k; k < last_k; ++k) { kphase_vec[k].resize(count); }
-                dmr_mats.resize(count);
-                for (int j = 0; j < count; ++j)
+                hamilt::AtomPair<TR_out>& atom_pair = dmr_spin->get_atom_pair(i);
+                const DmrBlock block = get_dmr_block(dm.pv, atom_pair.get_atom_i(), atom_pair.get_atom_j());
+
+                if (block.nrows == 0 || block.ncols == 0) { continue; }
+                if (cache.available())
                 {
-                    const auto r = atom_pair.get_R_index(j);
-                    const auto& phase = phases.at(r);
-                    dmr_mats[j] = atom_pair.find_matrix(r)->get_pointer();
-                    for (int k = first_k; k < last_k; ++k) { kphase_vec[k][j] = phase[k-first_k]; }
+                    const int count = atom_pair.get_R_size();
+                    kphase_vec.resize(dm._nk);
+                    for (int k = first_k; k < last_k; ++k) { kphase_vec[k].resize(count); }
+                    dmr_mats.resize(count);
+                    for (int j = 0; j < count; ++j)
+                    {
+                        const auto* phase = cache.get(atom_pair.get_R_index(j));
+                        dmr_mats[j] = atom_pair.get_HR_values(j).get_pointer();
+                        for (int k = first_k; k < last_k; ++k) { kphase_vec[k][j] = phase[k-first_k]; }
+                    }
+                }
+                else
+                {
+                    build_kphase(atom_pair, dm._kvec_d, dm._nk, phase_hybrid, kphase_vec, dmr_mats);
+                }
+
+                if (dm.nspin == 1 || dm.nspin == 2)
+                {
+                    // nspin=1/2: DMR_ij(R) += Re[ e^{ik·R} * DMK_ij(k) ]
+                    // (sum over ik when ik_in < 0, single ik when ik_in >= 0)
+                    add_dmr_real(dm, block, ik_begin, kphase_vec, ld_hk, ik_in, dmr_mats);
+                }
+                else if (dm.nspin == 4)
+                {
+                    // nspin==4 (SOC): first accumulate S_ij(R) = sum_k e^{ik·R} * DMK_ij(k),
+                    // then for each 2x2 spin block (upup, updown, downup, downdown) transform to
+                    // Pauli components via xyz_to_updown:
+                    //   rho_0 = rho_upup + rho_downdown
+                    //   rho_x = rho_updown + rho_downup
+                    //   rho_y = Im(rho_updown) - Im(rho_downup)   (sign for conjugated stored DM)
+                    //   rho_z = rho_upup - rho_downdown
+                    add_dmr_soc(dm, block, ik_begin, kphase_vec, ld_hk, ik_in,
+                                atom_pair.get_col_size(), dmr_mats);
+                }
+                else
+                {
+                    ModuleBase::WARNING_QUIT(func_name, "nspin must be 1, 2 or 4");
                 }
             }
-            else
-            {
-                build_kphase(atom_pair, dm._kvec_d, dm._nk, phase_hybrid, kphase_vec, dmr_mats);
-            }
-
-            if (dm.nspin == 1 || dm.nspin == 2)
-            {
-                // nspin=1/2: DMR_ij(R) += Re[ e^{ik·R} * DMK_ij(k) ]
-                // (sum over ik when ik_in < 0, single ik when ik_in >= 0)
-                add_dmr_real(dm, block, ik_begin, kphase_vec, ld_hk, ik_in, dmr_mats);
-            }
-            else if (dm.nspin == 4)
-            {
-                // nspin==4 (SOC): first accumulate S_ij(R) = sum_k e^{ik·R} * DMK_ij(k),
-                // then for each 2x2 spin block (upup, updown, downup, downdown) transform to
-                // Pauli components via xyz_to_updown:
-                //   rho_0 = rho_upup + rho_downdown
-                //   rho_x = rho_updown + rho_downup
-                //   rho_y = Im(rho_updown) - Im(rho_downup)   (sign for conjugated stored DM)
-                //   rho_z = rho_upup - rho_downdown
-                add_dmr_soc(dm, block, ik_begin, kphase_vec, ld_hk, ik_in,
-                            atom_pair.get_col_size(), dmr_mats);
-            }
-            else
-            {
-                ModuleBase::WARNING_QUIT(func_name, "nspin must be 1, 2 or 4");
-            }
+            hits += cache.hits;
+            misses += cache.misses;
         }
+    }
+    if (enabled)
+    {
+        std::printf("CPU_DMR hits=%zu misses=%zu k=%d\n", hits, misses, width);
     }
 }
 
