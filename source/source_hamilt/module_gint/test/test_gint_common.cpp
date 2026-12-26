@@ -6,6 +6,12 @@
 
 #include <vector>
 
+// The isolated target has no grid builder or orbital reader. Its test
+// instances own no orbital data and have no allocation counters to release.
+ModuleGint::GintInfo::~GintInfo() = default;
+Numerical_Orbital::~Numerical_Orbital() = default;
+Numerical_Orbital_Lm::~Numerical_Orbital_Lm() = default;
+
 class GintCommonTest : public ::testing::Test
 {
   protected:
@@ -37,6 +43,7 @@ class GintCommonTest : public ::testing::Test
 
     void TearDown() override
     {
+        delete gint_info_;
     }
 
     template<typename T>
