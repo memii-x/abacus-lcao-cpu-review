@@ -1,3 +1,4 @@
+#include "source_base/cpu_scf.h"
 #include "density_matrix.h"
 
 #include "source_base/libm/libm.h"
@@ -20,6 +21,49 @@ void accumulate_dmr(
     const char* func_name)
 {
     const int ld_hk = dm.pv->nrow;
+    // A phase depends on k and the complete signed lattice vector, never on the
+    // orbital pair. Keep only this transform's values and bound table storage.
+    using Image = ModuleBase::Vector3<int>;
+    std::map<Image, std::vector<TK>> table;
+    const int first_k = ik_in < 0 ? 0 : ik_in;
+    const int last_k = ik_in < 0 ? dm._nk : ik_in + 1;
+    const int width = last_k - first_k;
+    bool reuse = ModuleBase::cpu_scf_mode("on") && width > 0 && dm.spin_mult > 0
+              && dmR_out[0]->size_atom_pairs() > 1 && phase_hybrid.empty();
+    std::size_t images = 0;
+    const auto capacity = (8u << 20) / (96 + sizeof(TK) * std::size_t(width));
+    for (int spin = 0; reuse && spin < dm.spin_mult; ++spin)
+    {
+        auto* bank = dmR_out[spin];
+        for (int i = 0; reuse && i < bank->size_atom_pairs(); ++i)
+        {
+            auto& pair = bank->get_atom_pair(i);
+            for (int j = 0; j < pair.get_R_size(); ++j)
+            {
+                ++images;
+                table[pair.get_R_index(j)];
+                if (table.size() > capacity) { reuse = false; break; }
+            }
+        }
+    }
+    reuse = reuse && images > table.size();
+    if (reuse)
+    {
+        for (auto& entry : table)
+        {
+            const auto& r = entry.first;
+            const ModuleBase::Vector3<double> dr(r[0], r[1], r[2]);
+            entry.second.resize(width);
+            for (int k = first_k; k < last_k; ++k)
+            {
+                double sine, cosine;
+                ModuleBase::libm::sincos((dm._kvec_d[k] * dr) * ModuleBase::TWO_PI, &sine, &cosine);
+                entry.second[k-first_k] = TK(cosine, sine);
+            }
+        }
+        std::printf("CPU_DMR phases=%zu images=%zu k=%d\n", table.size(), images, width);
+    }
+    const auto& phases = table;
     for (int is = 1; is <= dm.spin_mult; ++is)
     {
         const int ik_begin = dm._nk * (is - 1); // jump dm._nk for spin_down if nspin==2
@@ -47,7 +91,25 @@ void accumulate_dmr(
             // precompute k-phase factors and collect DMR block pointers
             std::vector<std::vector<TK>> kphase_vec;
             std::vector<TR_out*> dmr_mats;
-            build_kphase(atom_pair, dm._kvec_d, dm._nk, phase_hybrid, kphase_vec, dmr_mats);
+            if (block.nrows == 0 || block.ncols == 0) { continue; }
+            if (reuse)
+            {
+                const int count = atom_pair.get_R_size();
+                kphase_vec.resize(dm._nk);
+                for (int k = first_k; k < last_k; ++k) { kphase_vec[k].resize(count); }
+                dmr_mats.resize(count);
+                for (int j = 0; j < count; ++j)
+                {
+                    const auto r = atom_pair.get_R_index(j);
+                    const auto& phase = phases.at(r);
+                    dmr_mats[j] = atom_pair.find_matrix(r)->get_pointer();
+                    for (int k = first_k; k < last_k; ++k) { kphase_vec[k][j] = phase[k-first_k]; }
+                }
+            }
+            else
+            {
+                build_kphase(atom_pair, dm._kvec_d, dm._nk, phase_hybrid, kphase_vec, dmr_mats);
+            }
 
             if (dm.nspin == 1 || dm.nspin == 2)
             {
