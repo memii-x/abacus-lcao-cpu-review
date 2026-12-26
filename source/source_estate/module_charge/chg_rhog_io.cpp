@@ -25,9 +25,25 @@ inline void warn(std::ostream* os,
     }
 }
 
+// An old file of the right size is only a candidate. Compare the signed
+// Miller triples in their actual rank order before skipping any payload.
+bool unchanged(std::ifstream& old, std::streampos offset, const int* data, int count)
+{
+    if (!old.is_open() || !old.seekg(offset)) { return false; }
+    int chunk[4096];
+    for (int i = 0; i < count; i += 4096)
+    {
+        const auto size = std::min(4096, count-i);
+        if (!old.read(reinterpret_cast<char*>(chunk), size*sizeof(int))
+            || !std::equal(chunk, chunk + size, data+i)) { return false; }
+    }
+    return true;
+}
+
 // Stream the same Fortran records in rank order. Limit root workspace to one
 // window (16 MiB for the complex payload), even for very large FFT meshes.
-bool gather_records(std::ofstream& out, const ModulePW::PW_Basis& pw,
+bool gather_records(std::ofstream& out, std::ifstream& old, int& skipped,
+                    const ModulePW::PW_Basis& pw,
                     std::complex<double>** rho, int nspin, const Parallel::ParaWorld& world)
 {
     const int me = world.rank(), ranks = world.size();
@@ -71,7 +87,16 @@ bool gather_records(std::ofstream& out, const ModulePW::PW_Basis& pw,
                     xyz[3*j+2] = int(g.z);
                 }
                 Parallel::gatherv_root(xyz.data(), counts[me], indices.data(), counts.data(), displs.data(), world);
-                if (me == 0) { out.write(reinterpret_cast<const char*>(indices.data()), 3*(last-first)*sizeof(int)); }
+                if (me == 0)
+                {
+                    const int size = 3*(last-first);
+                    if (unchanged(old, out.tellp(), indices.data(), size))
+                    {
+                        out.seekp(size*sizeof(int), std::ios::cur);
+                        skipped += last-first;
+                    }
+                    else { out.write(reinterpret_cast<const char*>(indices.data()), size*sizeof(int)); }
+                }
             }
             else
             {
@@ -365,24 +390,23 @@ bool module_charge::write_rhog(const std::string& fchg,
                           const Parallel::ParaWorld& pw_world,
                           std::ostream* os_warning)
 {
-    if (pw_rho == nullptr)
+    // All participants agree on record dimensions before any gather.
+    int dims[] = {pw_rho ? pw_rho->npwtot : 0, nspin, int(gamma_only)};
+    Parallel::bcast_int(dims, 3, pw_world);
+    int invalid = !pw_rho || !rhog || nspin != dims[1] || int(gamma_only) != dims[2]
+               || (nspin != 1 && nspin != 2 && nspin != 4) || pw_rho->npwtot != dims[0]
+               || dims[0] <= 0 || dims[0] > std::numeric_limits<int>::max()/3
+               || pw_rho->npw < 0 || pw_rho->npw > dims[0] || (pw_rho->npw && !pw_rho->gdirect);
+    if (!invalid && pw_rho->npw)
     {
-        warn(os_warning, pw_world, "module_charge::write_rhog", "pw_rho is null");
+        for (int spin = 0; spin < nspin; ++spin) { invalid |= !rhog[spin]; }
+    }
+    Parallel::reduce_max(invalid, pw_world);
+    if (invalid)
+    {
+        warn(os_warning, pw_world, "module_charge::write_rhog", "Invalid buffers or inconsistent density layout");
         return false;
     }
-    if (rhog == nullptr)
-    {
-        warn(os_warning, pw_world, "module_charge::write_rhog", "rhog is null");
-        return false;
-    }
-    if (nspin != 1 && nspin != 2 && nspin != 4)
-    {
-        warn(os_warning, pw_world, "module_charge::write_rhog", "nspin must be 1, 2, or 4");
-        return false;
-    }
-
-    // Record lengths are int on disk. No writer can represent an overflowing header.
-    if (pw_rho->npwtot < 0 || pw_rho->npwtot > std::numeric_limits<int>::max() / 3) { return false; }
     int gather = ModuleBase::cpu_scf_mode("on");
     Parallel::reduce_min(gather, pw_world);
     const int irank = pw_world.rank();
@@ -395,11 +419,26 @@ bool module_charge::write_rhog(const std::string& fchg,
     int nsp = nspin;
 
     std::ofstream ofs;
+    std::ifstream previous;
     Parallel::barrier(pw_world);
 
     if (irank == 0)
     {
-        ofs.open(fchg, std::ios::binary);
+        if (gather)
+        {
+            previous.open(fchg, std::ios::binary);
+            int header[3] = {};
+            if (previous && read_density_header(previous, header)
+                && header[1] == ngm_g && header[2] == nspin && header[0] == gam)
+            {
+                ofs.open(fchg, std::ios::in | std::ios::binary);
+            }
+        }
+        if (!ofs.is_open())
+        {
+            if (previous.is_open()) { previous.close(); }
+            ofs.open(fchg, std::ios::binary);
+        }
     }
     bool opened = irank != 0 || bool(ofs);
     Parallel::bcast_bool(opened, pw_world);
@@ -410,7 +449,11 @@ bool module_charge::write_rhog(const std::string& fchg,
     }
     if (irank == 0)
     {
-        ofs.write(reinterpret_cast<char*>(&size), sizeof(size));
+        // Until all ranks finish, leave an invalid leading marker so a
+        // partial update cannot pass a subsequent record check.
+        int first = gather ? -size : size;
+        ofs.write(reinterpret_cast<char*>(&first), sizeof(first));
+        if (previous.is_open()) { ofs.flush(); }
         ofs.write(reinterpret_cast<char*>(&gam), sizeof(gam));
         ofs.write(reinterpret_cast<char*>(&ngm_g), sizeof(ngm_g));
         ofs.write(reinterpret_cast<char*>(&nsp), sizeof(nsp));
@@ -428,12 +471,24 @@ bool module_charge::write_rhog(const std::string& fchg,
     }
     if (gather)
     {
-        bool ok = gather_records(ofs, *pw_rho, rhog, nspin, pw_world);
+        int skipped = 0;
+        bool ok = gather_records(ofs, previous, skipped, *pw_rho, rhog, nspin, pw_world);
         if (irank == 0)
         {
+            if (previous.is_open()) { previous.close(); }
+            if (ok && ofs.flush())
+            {
+                const int valid = 3;
+                ofs.seekp(0);
+                ofs.write(reinterpret_cast<const char*>(&valid), sizeof(valid));
+            }
             ofs.close();
             ok = ok && bool(ofs);
-            if (ok) { std::printf("CPU_CHARGE gathered=1 ranks=%d npw=%d spin=%d\n", nrank, ngm_g, nspin); }
+            if (ok)
+            {
+                std::printf("CPU_CHARGE gathered=1 ranks=%d npw=%d spin=%d reused_miller=%d\n",
+                            nrank, ngm_g, nspin, skipped);
+            }
         }
         Parallel::bcast_bool(ok, pw_world);
         if (!ok) { warn(os_warning, pw_world, "module_charge::write_rhog", "Incomplete records in " + fchg); }

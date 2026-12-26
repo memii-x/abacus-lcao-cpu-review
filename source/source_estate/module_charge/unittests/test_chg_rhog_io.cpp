@@ -568,6 +568,33 @@ TEST_F(ReadRhogTest, ReadRhogRejectsBadSpinDuplicateGAndInvalidRank)
     }
 }
 
+TEST_F(ReadRhogTest, RewriteSameSizeRechecksMillerAndReplacesValues)
+{
+    setup_pw_basis();
+    fill_rhog(1);
+    const std::string path = "test_rhog_replace.dat";
+    auto save = [&]() {
+        return module_charge::write_rhog(path, rhopw.gamma_only, &rhopw, 1, latvec(), rhog.data(), pw_world, nullptr);
+    };
+    ASSERT_TRUE(save());
+    for (auto& x : rhog_data[0]) { x += std::complex<double>(0.5, -0.25); }
+    const auto expected = rhog_data;
+    ASSERT_TRUE(save());
+    if (pw_world.rank() == 0)
+    {
+        std::fstream io(path, std::ios::binary | std::ios::in | std::ios::out);
+        io.seekp(8*sizeof(int) + 9*sizeof(double));
+        const int broken = std::numeric_limits<int>::max();
+        io.write(reinterpret_cast<const char*>(&broken), sizeof(broken));
+        EXPECT_TRUE(io.good());
+    }
+    ASSERT_TRUE(save());
+    std::fill(rhog_data[0].begin(), rhog_data[0].end(), std::complex<double>());
+    ASSERT_TRUE(module_charge::read_rhog(path, &rhopw, 1, rhog.data(), pw_world, nullptr));
+    EXPECT_EQ(expected, rhog_data);
+    if (pw_world.rank() == 0) { std::remove(path.c_str()); }
+}
+
 int main(int argc, char** argv)
 {
 #ifdef __MPI
