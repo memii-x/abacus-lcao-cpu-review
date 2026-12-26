@@ -31,6 +31,8 @@ class PhiOperator
     int get_rows() const {return rows_;}
     int get_cols() const {return cols_;}
 
+    std::pair<int, int> pair_range(int i, int j) const { return get_atom_pair_start_end_idx_(i, j); }
+
     // get phi of the big grid
     // the dimension of phi is num_mgrids * (\sum_{i=0}^{atoms_->size()} atoms_[i]->nw)
     template<typename T>
@@ -88,6 +90,9 @@ class PhiOperator
         const Tin*const phi_i,              // phi_i(ir,iwt)
         const double*const phi_j,           // phi_j(ir,iwt)
         double*const rho) const;            // rho(ir)
+
+    void force_and_stress(const double* phi, const double* dx, const double* dy, const double* dz,
+                          ModuleBase::matrix& force, ModuleBase::matrix& stress) const;
 
     void phi_dot_dphi(
         const double* phi,

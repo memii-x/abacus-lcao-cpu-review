@@ -1,3 +1,4 @@
+#include "source_base/cpu_scf.h"
 #include "source_base/ylm.h"
 #include "gint_atom.h"
 #include "source_cell/unitcell.h"
@@ -121,6 +122,7 @@ void GintAtom::set_phi_dphi(
     const std::vector<Vec3d>& coords, const int stride,
     T* phi, T* dphi_x, T* dphi_y, T* dphi_z) const
 {
+    const bool shells = ModuleBase::cpu_scf_mode("on");
     const int num_mgrids = coords.size();
     
     // orb_ does not have the member variable dr_uniform
@@ -164,6 +166,34 @@ void GintAtom::set_phi_dphi(
             const double x3 = 3.0 - x0;
             const double x12 = x1 * x2 / 6;
             const double x03 = x0 * x3 / 2;
+
+            if (shells)
+            {
+                // The force interpolates both f and df, independently of the density kernel.
+                const auto interpolate = [&](const double* f) {
+                    return x12 * (f[ip] * x3 + f[ip+3] * x0) + x03 * (f[ip+1] * x2 - f[ip+2] * x1);
+                };
+                for (const auto& shell : radial_blocks_)
+                {
+                    const int l = atom_->iw2l[shell.begin_iw];
+                    const double f = interpolate(shell.psi_uniform);
+                    const double df = interpolate(shell.dpsi_uniform);
+                    const double power = pow_int(dist, l);
+                    const double scale = f / power;
+                    const double radial = (df - f*l/dist) / power;
+                    for (int m = 0; m < shell.size; ++m)
+                    {
+                        const int lm = shell.ylm_begin + m;
+                        const int idx = im * stride + shell.begin_iw + m;
+                        const double dr = radial * rly[lm] / dist;
+                        if (phi) { phi[idx] = scale * rly[lm]; }
+                        dphi_x[idx] = dr * coord.x + scale * grly[3*lm];
+                        dphi_y[idx] = dr * coord.y + scale * grly[3*lm+1];
+                        dphi_z[idx] = dr * coord.z + scale * grly[3*lm+2];
+                    }
+                }
+                continue;
+            }
 
             double tmp, dtmp;
             for(int iw = 0; iw < atom_->nw; ++iw)

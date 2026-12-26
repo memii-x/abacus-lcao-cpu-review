@@ -7,6 +7,7 @@ list(APPEND objects
     divide_info.cpp
     gint_atom.cpp
     gint_info.cpp
+    scalar_grid.cpp
     gint.cpp
     gint_vl.cpp
     gint_vl_metagga.cpp

@@ -21,6 +21,8 @@
 namespace ModuleGint
 {
 
+class ScalarGrid;
+
 class GintInfo
 {
     public:
@@ -46,7 +48,15 @@ class GintInfo
 
     static GintInfo* make_test_instance_ptr(const UnitCell& ucell, std::vector<int> ijr_info)
     {
+        return make_test_instance_ptr(ucell, std::move(ijr_info), 1, false);
+    }
+
+    static GintInfo* make_test_instance_ptr(const UnitCell& ucell, std::vector<int> ijr_info,
+                                           const int nspin, const bool domag)
+    {
         GintInfo* info = new GintInfo();
+        info->nspin_ = nspin;
+        info->domag_ = domag;
         info->ucell_ = &ucell;
         info->ijr_info_ = std::move(ijr_info);
         return info;
@@ -66,6 +76,12 @@ class GintInfo
     int get_nspin() const { return nspin_; }
     bool get_domag() const { return domag_; }
     bool use_gpu() const { return use_gpu_; }
+    // Configure after the FFT geometry exists, before publishing the grid.
+    void prepare_grid(Grid_Driver& gd, int step, int first, int planes, int points, bool fft_owner);
+    const ScalarGrid* scalar_grid(const HContainer<double>& bank);
+#ifdef __MPI
+    const DivideInfo* paired_grid() const;
+#endif
     void set_exec_precision(const GintPrecision precision) { exec_precision_ = precision; }
 
     //=========================================
@@ -86,6 +102,11 @@ class GintInfo
     
     private:
     GintInfo() = default;
+    std::shared_ptr<ScalarGrid> scalar_;
+    bool plan_pending_ = false;
+#ifdef __MPI
+    void balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int step);
+#endif
 
     // initialize the atoms
     void init_atoms_(int ntype, const Atom* atoms, const Numerical_Orbital* Phi);
