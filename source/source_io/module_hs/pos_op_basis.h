@@ -15,6 +15,7 @@
 #include <map>
 #include <vector>
 
+
 /**
  * @brief Build and hold the orbital basis and two-center integral tables
  *        needed to evaluate position-operator matrix elements
@@ -33,7 +34,6 @@ class PosOpBasis
 
     void build(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal_force, int nlocal);
     void build_nonlocal(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal_force, int nlocal);
-
     // const accessors for PosOpCalc / PosOpWriter
     const Numerical_Orbital_Lm& get_orb_r() const { return orb_r; }
 
@@ -70,6 +70,7 @@ class PosOpBasis
   private:
     void setup_tables(const LCAO_Orbitals& orb);
     void build_orbs(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal_force);
+    void build_orbs_r_prod(const LCAO_Orbitals& orb, bool cal_force);
     void build_nonlocal_orbs(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal_force);
     void build_iw_map(const UnitCell& ucell, int nlocal);
 
@@ -84,7 +85,11 @@ class PosOpBasis
 
     Numerical_Orbital_Lm orb_r;
     std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> orbs;
+    // Must be declared before center2_orb21_r* so shared product orbitals
+    // outlive every Orb11 reference held inside Orb21::orb11s.
+    std::vector<std::vector<std::vector<std::map<int, Numerical_Orbital_Lm>>>> orbs_r_prod;
     std::vector<std::vector<Numerical_Orbital_Lm>> orbs_nonlocal;
+
 
     std::map<size_t, std::map<size_t, std::map<size_t, std::map<size_t, std::map<size_t, std::map<size_t, Center2_Orb::Orb11>>>>>>
         center2_orb11;
