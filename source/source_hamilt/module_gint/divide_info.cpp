@@ -1,5 +1,17 @@
 #include "divide_info.h"
 
+#ifdef __MPI
+#include "grid_boxes.h"
+#include "source_base/module_parallel/para_world.h"
+#include "source_base/parallel_device.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <utility>
+#endif
+
 namespace ModuleGint
 {
 
@@ -18,7 +30,197 @@ DivideInfo::DivideInfo(
             localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
                                                             nbx_new_, nby_new_, nbz_new_, unitcell_info_);
         }
-        // TODO: "implement the redivide function";
+        // Paired redistribution starts from a copy of this original FFT box.
     }
 
+
+#ifdef __MPI
+namespace
+{
+using SlabClock = std::chrono::steady_clock;
+constexpr int potential_tag = 26701;
+constexpr int density_tag = 26702;
+
+double elapsed_since(const SlabClock::time_point& start)
+{
+    return std::chrono::duration<double>(SlabClock::now() - start).count();
 }
+} // namespace
+
+// Gint entry points are sequential on a rank. A single geometry owns the
+// mapped field or density increment and the donor's contiguous wire buffer.
+struct DivideInfo::Exchange
+{
+    MPI_Comm comm = MPI_COMM_NULL;
+    int rank = 0;
+    int step = 0;
+    int count = 0;
+    std::vector<std::vector<double>> channels;
+    double* channel(int slot)
+    {
+        // Moving a vector of vectors preserves the allocated inner buffers.
+        if (slot >= static_cast<int>(channels.size()))
+        {
+            channels.resize(slot + 1);
+        }
+        auto& values = channels[slot];
+        values.resize(grid_boxes[rank].volume());
+        return values.data();
+    }
+    std::vector<double> wire;
+    int fields = 0;
+    int densities = 0;
+    double copy_time = 0.0;
+    double message_time = 0.0;
+
+
+    std::vector<GridBox> fft_boxes{};
+    std::vector<GridBox> grid_boxes{};
+    std::vector<double> receive;
+
+    void redistribute(const double* from, double* to, bool reverse)
+    {
+        const auto& src = reverse ? grid_boxes : fft_boxes;
+        const auto& dst = reverse ? fft_boxes : grid_boxes;
+        const int tag = reverse ? density_tag : potential_tag;
+        // For phase p, i talks to p-i mod N. This involution visits each
+        // peer exactly once, including the self copy, also for odd N.
+        const int size = static_cast<int>(src.size());
+        for (int phase = 0; phase < size; ++phase)
+        {
+            const int other = phase >= rank ? phase - rank : size - (rank - phase);
+            const int out = src[rank].overlap(dst[other]).volume();
+            const int in = dst[rank].overlap(src[other]).volume();
+            if (!out && !in) { continue; }
+            const auto pack = SlabClock::now();
+            src[rank].rows(dst[other], [&](int offset, int pos, int n) {
+                std::copy_n(from + offset, n, wire.data() + pos);
+            });
+            copy_time += elapsed_since(pack);
+            if (other != rank)
+            {
+                const auto message = SlabClock::now();
+                const auto send = [&]() {
+                    if (out) { Parallel_Common::send_data(wire.data(), out, other, tag, comm); }
+                };
+                if (rank < other) { send(); }
+                if (in) { Parallel_Common::recv_data(receive.data(), in, other, tag, comm, MPI_STATUS_IGNORE); }
+                if (rank > other) { send(); }
+                message_time += elapsed_since(message);
+            }
+            const auto unpack = SlabClock::now();
+            const double* buffer = other != rank ? receive.data() : wire.data();
+            dst[rank].rows(src[other], [&](int offset, int pos, int n) {
+                if (reverse)
+                {
+                    for (int i = 0; i < n; ++i) { to[offset + i] += buffer[pos + i]; }
+                }
+                else { std::copy_n(buffer + pos, n, to + offset); }
+            });
+            copy_time += elapsed_since(unpack);
+        }
+    }
+
+    ~Exchange()
+    {
+        if (!fields && !densities) { return; }
+        // Non-root cout is suppressed by the host. Never synchronize on teardown.
+        std::printf("CPU_GRID_EXCHANGE step=%d rank=%d fields=%d densities=%d bytes_each=%zu "
+                    "copy_s=%.9g message_s=%.9g\n",
+                    step, rank, fields, densities, sizeof(double) * count, copy_time, message_time);
+    }
+};
+
+bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step)
+{
+    const auto& uc = *unitcell_info_;
+    auto ex = std::make_shared<Exchange>();
+    const GridCuts cuts(uc.get_nbx(), uc.get_nby(), uc.get_nbz(), widths);
+    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes)
+        || !cuts.worth_exchange(ex->fft_boxes, ex->grid_boxes))
+    {
+        return false;
+    }
+    const int rank = pool.rank();
+    const GridBox mine = ex->grid_boxes[rank];
+    const auto& bg = *uc.get_bgrid_info();
+    const int scale[] = {bg.get_nmx(), bg.get_nmy(), bg.get_nmz()};
+    for (auto* layout : {&ex->fft_boxes, &ex->grid_boxes})
+    {
+        for (auto& box : *layout)
+        {
+            for (int d = 0; d < 3; ++d)
+            {
+                box.lo[d] *= scale[d];
+                box.hi[d] *= scale[d];
+            }
+            if (box.volume() > std::numeric_limits<int>::max()) { return false; }
+        }
+    }
+    ex->rank = rank;
+
+    ex->step = step;
+
+    ex->comm = pool.comm();
+    long long capacity = 0;
+    for (int r = 0; r < pool.size(); ++r)
+    {
+        const auto send = ex->fft_boxes[rank].overlap(ex->grid_boxes[r]).volume();
+        const auto recv = ex->grid_boxes[rank].overlap(ex->fft_boxes[r]).volume();
+        capacity = std::max(capacity, std::max(send, recv));
+        if (r != rank) { ex->count += static_cast<int>(send); }
+    }
+    ex->wire.resize(capacity);
+    ex->receive.resize(capacity);
+    startidx_bx_new_ = mine.lo[0];
+    startidx_by_new_ = mine.lo[1];
+    startidx_bz_new_ = mine.lo[2];
+    nbx_new_ = mine.length(0);
+    nby_new_ = mine.length(1);
+    nbz_new_ = mine.length(2);
+    localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
+                                                      nbx_new_, nby_new_, nbz_new_, unitcell_info_);
+    ex->channel(0);
+    exchange_ = std::move(ex);
+    is_redivided_ = true;
+    return true;
+}
+
+const double* DivideInfo::import_field(const double* fft, int slot) const
+{
+    auto& e = *exchange_;
+    double* target = e.channel(slot);
+    e.redistribute(fft, target, false);
+    ++e.fields;
+    return target;
+}
+
+std::vector<const double*> DivideInfo::import_fields(const std::vector<const double*>& fft, int first) const
+{
+    std::vector<const double*> views;
+    views.reserve(fft.size());
+    for (const auto* component : fft)
+    {
+        views.push_back(import_field(component, first++));
+    }
+    return views;
+}
+
+double* DivideInfo::begin_density(int slot) const
+{
+    auto& e = *exchange_;
+    const auto start = SlabClock::now();
+    double* target = e.channel(slot);
+    std::fill_n(target, e.grid_boxes[e.rank].volume(), 0.0);
+    e.copy_time += elapsed_since(start);
+    return target;
+}
+
+void DivideInfo::export_density(double* fft, int slot) const
+{
+    auto& e = *exchange_;
+    e.redistribute(e.channel(slot), fft, true);
+    ++e.densities;
+}
+#endif
+} // namespace ModuleGint

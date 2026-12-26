@@ -3,6 +3,9 @@
 #include "biggrid_info.h"
 #include "unitcell_info.h"
 #include "localcell_info.h"
+#include <vector>
+
+namespace Parallel { class ParaWorld; }
 
 namespace ModuleGint
 {
@@ -19,6 +22,29 @@ class DivideInfo
     // getter functions
     std::shared_ptr<const LocalCellInfo> get_localcell_info() const { return localcell_info_; }
     bool get_is_redivided() const { return is_redivided_; }
+
+#ifdef __MPI
+    bool balance_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step);
+    // Slots belong to a single synchronous grid call, one per live field.
+    const double* import_field(const double* fft, int slot) const;
+    std::vector<const double*> import_fields(const std::vector<const double*>& fft, int first) const;
+    double* begin_density(int slot) const;
+    void export_density(double* fft, int slot) const;
+    int fft_points() const { return unitcell_info_->get_nmx() * unitcell_info_->get_nmy() * fft_planes(); }
+    int fft_planes() const { return nbz_old_ * unitcell_info_->get_bgrid_info()->get_nmz(); }
+    // After balancing, the owner of a working box need not be its FFT owner.
+    // Validate the source slab that import_field and export_density access.
+    bool matches_fft(int nx, int ny, int nz, int first, int planes, int points) const
+    {
+        const auto& cell = *unitcell_info_;
+        const int depth = cell.get_bgrid_info()->get_nmz();
+        return nx == cell.get_nmx() && ny == cell.get_nmy() && nz == cell.get_nmz()
+            && startidx_bx_old_ == 0 && startidx_by_old_ == 0
+            && nbx_old_ == cell.get_nbx() && nby_old_ == cell.get_nby()
+            && first == startidx_bz_old_ * depth && planes == fft_planes()
+            && planes > 0 && 1LL * nx * ny * planes == points;
+    }
+#endif
     
     private:
     // if the grid is redivided, is_redeiided_ is true
@@ -49,6 +75,10 @@ class DivideInfo
 
     // the localcell info
     std::shared_ptr<const LocalCellInfo> localcell_info_;
+#ifdef __MPI
+    struct Exchange;
+    std::shared_ptr<Exchange> exchange_;
+#endif
 };
 
 }

@@ -1,0 +1,261 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <vector>
+
+namespace ModuleGint
+{
+// Half-open coordinates, in either big grids or fine mesh points.
+struct GridBox
+{
+    int lo[3];
+    int hi[3];
+    int length(int d) const { return std::max(0, hi[d] - lo[d]); }
+    long long volume() const { return 1LL * length(0) * length(1) * length(2); }
+
+    GridBox overlap(const GridBox& b) const
+    {
+        GridBox result;
+        for (int d = 0; d < 3; ++d)
+        {
+            result.lo[d] = std::max(lo[d], b.lo[d]);
+            result.hi[d] = std::min(hi[d], b.hi[d]);
+        }
+        return result;
+    }
+
+    // The same global intersection visits both layouts in wire order.
+    template <class Visit>
+    void rows(const GridBox& other, Visit visit) const
+    {
+        const GridBox common = overlap(other);
+        if (!common.volume()) { return; }
+        int wire = 0;
+        for (int x = common.lo[0]; x < common.hi[0]; ++x)
+        {
+            for (int y = common.lo[1]; y < common.hi[1]; ++y)
+            {
+                const int offset = ((x - lo[0]) * length(1) + y - lo[1]) * length(2) + (common.lo[2] - lo[2]);
+                visit(offset, wire, common.length(2));
+                wire += common.length(2);
+            }
+        }
+    }
+};
+
+// Local integration boxes. The FFT still owns its original z slabs.
+// A summed volume table makes each trial cut independent of the mesh volume.
+class GridCuts
+{
+  public:
+    GridCuts(int nx, int ny, int nz, const std::vector<int>& widths)
+        : domain_{{0, 0, 0}, {nx, ny, nz}}, sy_(ny + 1), sz_(nz + 1),
+          sums_((std::size_t(nx) + 1) * sy_ * sz_, 0.0)
+    {
+        std::size_t i = 0;
+        for (int x = 1; x <= nx; ++x)
+        {
+            for (int y = 1; y <= ny; ++y)
+            {
+                double line = 0.0;
+                for (int z = 1; z <= nz; ++z)
+                {
+                    const double w = widths[i++];
+                    line += w * w;
+                    sums_[index(x, y, z)] = line + at(x - 1, y, z) + at(x, y - 1, z) - at(x - 1, y - 1, z);
+                }
+            }
+        }
+    }
+
+    // Split work in proportion to the number of owners on either side.
+    bool plan(int ranks, std::vector<GridBox>& fft, std::vector<GridBox>& grid) const
+    {
+        const int nz = domain_.hi[2];
+        if (ranks < 2 || nz < ranks) { return false; }
+        fft.assign(ranks, domain_);
+        double peak = 0.0;
+        const auto first = [=](int r) { return r * (nz / ranks) + std::min(r, nz % ranks); };
+        for (int r = 0; r < ranks; ++r)
+        {
+            fft[r].lo[2] = first(r);
+            fft[r].hi[2] = first(r+1);
+            peak = std::max(peak, cost(fft[r]));
+        }
+        if (!peak) { return false; }
+        GridBox active = domain_;
+        while (!cost(slice(active, 2, active.lo[2] + 1, true))) { ++active.lo[2]; }
+        while (!cost(slice(active, 2, active.hi[2] - 1, false))) { --active.hi[2]; }
+        long long retained = -1;
+        std::vector<GridBox> boxes(ranks);
+        for (int d = 2; d >= 0; --d)
+        {
+            for (int k = active.lo[d] + 1; k < active.hi[d]; ++k)
+            {
+                const int half = ranks / 2;
+                const auto left = slice(active, d, k, true);
+                const auto right = slice(active, d, k, false);
+                if (cost(left) > peak * half || cost(right) > peak * (ranks - half)) { continue; }
+                const double a = split(left, boxes.data(), half);
+                const double b = split(right, boxes.data() + half, ranks - half);
+                const double load = std::max(a,b);
+                if (!a || !b || load > peak || (load == peak && retained < 0)) { continue; }
+                std::vector<GridBox> ordered(ranks);
+                const auto kept = assign(fft, boxes, ordered);
+                if (load == peak && kept <= retained) { continue; }
+                grid.swap(ordered);
+                retained = kept;
+                peak = load;
+            }
+        }
+        return retained >= 0;
+    }
+
+    // Amortize extra exchanges only when the slowest rank sheds enough work.
+    // Width squared estimates local orbital-pair work, including periodic images.
+    bool worth_exchange(const std::vector<GridBox>& old_boxes, const std::vector<GridBox>& new_boxes) const
+    {
+        double before = 0.0;
+        double after = 0.0;
+        for (const auto& box : old_boxes) { before = std::max(before, cost(box)); }
+        for (const auto& box : new_boxes) { after = std::max(after, cost(box)); }
+        return after > 0.0 && after <= 0.85 * before;
+    }
+
+  private:
+    GridBox domain_;
+    std::size_t sy_;
+    std::size_t sz_;
+    std::vector<double> sums_;
+
+    double split(const GridBox& box, GridBox* out, int count) const
+    {
+        if (count == 1)
+        {
+            *out = box;
+            return cost(box);
+        }
+        GridBox left, right;
+        if (!weighted_cut(box, left, right, count)) { return 0.0; }
+        const double a = split(left, out, count/2);
+        const double b = split(right, out + count/2, count - count/2);
+        return a && b ? std::max(a,b) : 0.0;
+    }
+
+    // Hungarian assignment with negative retained volume as the cost.
+    // Search one augmenting path per FFT owner. The old subset table needed
+    // 2^ranks entries and a mask wide enough to represent the entire pool.
+    static long long assign(const std::vector<GridBox>& fft, const std::vector<GridBox>& boxes,
+                            std::vector<GridBox>& ordered)
+    {
+        const int ranks = static_cast<int>(fft.size());
+        const auto infinity = std::numeric_limits<long long>::max();
+        // Index zero is the temporary root. Boxes and owners are one-based.
+        std::vector<long long> row(ranks + 1);
+        std::vector<long long> col(ranks + 1);
+        std::vector<long long> gap(ranks + 1);
+        std::vector<int> matched(ranks + 1);
+        std::vector<int> previous(ranks + 1);
+        std::vector<char> used(ranks + 1);
+        for (int owner = 1; owner <= ranks; ++owner)
+        {
+            std::fill(gap.begin(), gap.end(), infinity);
+            std::fill(used.begin(), used.end(), 0);
+            matched[0] = owner;
+            int box = 0;
+            do
+            {
+                used[box] = 1;
+                const int r = matched[box];
+                int next = 0;
+                long long step = infinity;
+                for (int j = 1; j <= ranks; ++j)
+                {
+                    if (used[j]) { continue; }
+                    const long long cost = -fft[r - 1].overlap(boxes[j - 1]).volume();
+                    const long long delta = cost - row[r] - col[j];
+                    if (delta < gap[j])
+                    {
+                        gap[j] = delta;
+                        previous[j] = box;
+                    }
+                    if (gap[j] < step)
+                    {
+                        step = gap[j];
+                        next = j;
+                    }
+                }
+                for (int j = 0; j <= ranks; ++j)
+                {
+                    if (used[j])
+                    {
+                        row[matched[j]] += step;
+                        col[j] -= step;
+                    }
+                    else { gap[j] -= step; }
+                }
+                box = next;
+            } while (matched[box]);
+            do
+            {
+                const int from = previous[box];
+                matched[box] = matched[from];
+                box = from;
+            } while (box);
+        }
+        long long retained = 0;
+        for (int j = 1; j <= ranks; ++j)
+        {
+            const int r = matched[j] - 1;
+            ordered[r] = boxes[j - 1];
+            retained += fft[r].overlap(ordered[r]).volume();
+        }
+        return retained;
+    }
+
+    std::size_t index(int x, int y, int z) const { return (x * sy_ + y) * sz_ + z; }
+    double at(int x, int y, int z) const { return sums_[index(x, y, z)]; }
+    double cost(const GridBox& box) const
+    {
+        const auto plane = [&](int z) {
+            return at(box.hi[0], box.hi[1], z) - at(box.hi[0], box.lo[1], z)
+                 - at(box.lo[0], box.hi[1], z) + at(box.lo[0], box.lo[1], z);
+        };
+        return plane(box.hi[2]) - plane(box.lo[2]);
+    }
+
+    static GridBox slice(GridBox box, int d, int k, bool left)
+    {
+        if (left) { box.hi[d] = k; }
+        else { box.lo[d] = k; }
+        return box;
+    }
+
+    double weighted_cut(const GridBox& box, GridBox& left, GridBox& right, int parts) const
+    {
+        const double total = cost(box);
+        const int first = parts / 2;
+        const int second = parts - first;
+        double best = total;
+        double largest = 0.0;
+        for (int d = 2; d >= 0; --d)
+        {
+            for (int k = box.lo[d] + 1; k < box.hi[d]; ++k)
+            {
+                const GridBox part = slice(box, d, k, true);
+                const double w = cost(part);
+                if (w <= 0.0 || w >= total) { continue; }
+                const double peak = std::max(w / first, (total - w) / second);
+                if (peak >= best) { continue; }
+                best = peak;
+                largest = std::max(w, total - w);
+                left = part;
+                right = slice(box, d, k, false);
+            }
+        }
+        return largest;
+    }
+};
+} // namespace ModuleGint
