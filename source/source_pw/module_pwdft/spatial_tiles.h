@@ -2,6 +2,8 @@
 #define PW_SPATIAL_TILES_H
 
 #include <array>
+#include <cmath>
+#include <limits>
 
 namespace pw
 {
@@ -30,6 +32,16 @@ inline double cost(const Shape& b, int nz, int ranks, const std::array<double, 3
 {
     const double rows = b[0] * b[1] * b[2];
     return peak_pair_work(b, nz, ranks, spacing_over_diameter) * (1.0 + 16.0 / rows);
+}
+
+// A permutation of equally spaced axes can change the rounded product
+// without changing the modeled work. Compare on the scale of the score.
+// The margin covers two evaluations of the short product and its square.
+inline bool improves(double candidate, double reference)
+{
+    const double rounding = 32.0 * std::numeric_limits<double>::epsilon();
+    return std::isfinite(candidate) && candidate >= 0.0 && std::isfinite(reference)
+        && reference - candidate > rounding * reference;
 }
 
 inline Shape choose(const Shape& mesh, const Shape& original, int ranks,
@@ -63,7 +75,8 @@ inline Shape choose(const Shape& mesh, const Shape& original, int ranks,
         if (rows > 125 || mesh[0] % x || mesh[1] % y || mesh[2] % z || mesh[2] / z < ranks) { continue; }
         const Shape b = {{x,y,z}};
         const double value = cost(b, mesh[2], ranks, spacing_over_diameter);
-        if (value < score && peak_pair_work(b, mesh[2], ranks, spacing_over_diameter) <= original_work)
+        const double work = peak_pair_work(b, mesh[2], ranks, spacing_over_diameter);
+        if (improves(value, score) && !improves(original_work, work))
         {
             best = b;
             score = value;
