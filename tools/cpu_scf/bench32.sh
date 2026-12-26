@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 out=$(realpath -m "${1:?usage: bench32.sh NEW_DIR [CMAKE_OPTIONS...]}")
 shift
-base=c10318040538abaecf4d299847485bfd079e79c5
+base=985dd60a2881f8fd6b14379b3621e82253828e0d
 if ! git -C "$repo" cat-file -e "$base^{commit}" 2>/dev/null; then
     echo "The reference commit is missing. Use a full git clone (no --depth)." >&2
     exit 1
