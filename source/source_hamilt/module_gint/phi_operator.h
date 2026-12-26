@@ -91,6 +91,9 @@ class PhiOperator
         const double*const phi_j,           // phi_j(ir,iwt)
         double*const rho) const;            // rho(ir)
 
+    void force_and_stress(const double* phi, const double* dx, const double* dy, const double* dz,
+                          ModuleBase::matrix& force, ModuleBase::matrix& stress) const;
+
     void phi_dot_dphi(
         const double* phi,
         const double* dphi_x,

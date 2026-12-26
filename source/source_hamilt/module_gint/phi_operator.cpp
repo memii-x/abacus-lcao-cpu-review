@@ -67,6 +67,49 @@ void PhiOperator::set_ddphi(
     }
 }
 
+// Contract each directed block once for simultaneous force and stress.
+// The caller supplies thread-local accumulators. Periodic images may share iat.
+void PhiOperator::force_and_stress(const double* phi, const double* dx, const double* dy, const double* dz,
+                                   ModuleBase::matrix& force, ModuleBase::matrix& stress) const
+{
+    for (int a = 0; a < biggrid_->get_atoms_num(); ++a)
+    {
+        const int atom = biggrid_->get_atom(a)->get_iat();
+        double fx = 0, fy = 0, fz = 0;
+        double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+        for (int j = 0; j < biggrid_->get_mgrids_num(); ++j)
+        {
+            const auto& r = atom_rcoords_[a][j];
+            const int start = j * cols_ + atoms_startidx_[a];
+            double x = 0, y = 0, z = 0;
+            for (int k = start; k < start + atoms_phi_len_[a]; ++k)
+            {
+                x += phi[k] * dx[k];
+                y += phi[k] * dy[k];
+                z += phi[k] * dz[k];
+            }
+            fx += x;
+            fy += y;
+            fz += z;
+            xx += x*r.x;
+            xy += x*r.y;
+            xz += x*r.z;
+            yy += y*r.y;
+            yz += y*r.z;
+            zz += z*r.z;
+        }
+        force(atom,0) += 2*fx;
+        force(atom,1) += 2*fy;
+        force(atom,2) += 2*fz;
+        stress(0,0) += 2*xx;
+        stress(0,1) += 2*xy;
+        stress(0,2) += 2*xz;
+        stress(1,1) += 2*yy;
+        stress(1,2) += 2*yz;
+        stress(2,2) += 2*zz;
+    }
+}
+
 void PhiOperator::phi_dot_dphi(
     const double* phi,
     const double* dphi_x,
