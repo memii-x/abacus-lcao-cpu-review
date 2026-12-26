@@ -1,8 +1,11 @@
+#include "source_base/cpu_scf.h"
 #include "source_base/module_out/binstream.h"
 #include "source_base/vector3.h"
 #include "source_base/module_parallel/para_mpi_func.h"
 #include "chg_rhog_io.h"
 #include <algorithm>
+#include <limits>
+#include <cstdio>
 #include <numeric>
 #include <unistd.h>
 
@@ -17,6 +20,66 @@ inline void warn(std::ostream* os,
     {
         *os << " " << file << "  warning : " << desc << std::endl;
     }
+}
+
+// Stream the same Fortran records in rank order. Limit root workspace to one
+// window (16 MiB for the complex payload), even for very large FFT meshes.
+bool gather_records(std::ofstream& out, const ModulePW::PW_Basis& pw,
+                    std::complex<double>** rho, int nspin, const Parallel::ParaWorld& world)
+{
+    const int me = world.rank(), ranks = world.size();
+    std::vector<int> counts(ranks), displs(ranks), prefix(ranks + 1);
+    int local = pw.npw;
+    Parallel::allgather_int(local, counts.data(), world);
+    for (int r = 0; r < ranks; ++r)
+    {
+        if (counts[r] < 0 || counts[r] > pw.npwtot - prefix[r]) { return false; }
+        prefix[r+1] = prefix[r] + counts[r];
+    }
+    if (prefix.back() != pw.npwtot) { return false; }
+
+    const int window = std::min(1 << 20, pw.npwtot);
+    std::vector<int> xyz(3 * std::min(window, local));
+    for (int channel = -1; channel < nspin; ++channel)
+    {
+        const bool miller = channel == -1;
+        const int stride = miller ? 3 : 1;
+        const int length = stride * pw.npwtot;
+        std::vector<int> indices(me == 0 && miller ? 3 * window : 0);
+        std::vector<std::complex<double>> values(me == 0 && !miller ? window : 0);
+        if (me == 0) { out.write(reinterpret_cast<const char*>(&length), sizeof(length)); }
+        for (int first = 0; first < pw.npwtot; first += window)
+        {
+            const int last = std::min(first + window, pw.npwtot);
+            for (int r = 0; r < ranks; ++r)
+            {
+                const int start = std::max(first, prefix[r]);
+                counts[r] = stride * std::max(0, std::min(last, prefix[r+1]) - start);
+                displs[r] = counts[r] ? stride * (start - first) : 0;
+            }
+            const int begin = std::max(0, first - prefix[me]);
+            if (miller)
+            {
+                for (int j = 0; j < counts[me]/3; ++j)
+                {
+                    const auto& g = pw.gdirect[begin+j];
+                    xyz[3*j] = int(g.x);
+                    xyz[3*j+1] = int(g.y);
+                    xyz[3*j+2] = int(g.z);
+                }
+                Parallel::gatherv_root(xyz.data(), counts[me], indices.data(), counts.data(), displs.data(), world);
+                if (me == 0) { out.write(reinterpret_cast<const char*>(indices.data()), 3*(last-first)*sizeof(int)); }
+            }
+            else
+            {
+                const auto* data = counts[me] ? rho[channel] + begin : nullptr;
+                Parallel::gatherv_root(data, counts[me], values.data(), counts.data(), displs.data(), world);
+                if (me == 0) { out.write(reinterpret_cast<const char*>(values.data()), (last-first)*sizeof(values[0])); }
+            }
+        }
+        if (me == 0) { out.write(reinterpret_cast<const char*>(&length), sizeof(length)); }
+    }
+    return true;
 }
 } // namespace
 
@@ -125,10 +188,7 @@ bool module_charge::read_rhog(const std::string& filename,
     if (pw_world.rank() == 0)
     {
         ifs >> size;
-        for (int i = 0; i < npwtot_in; ++i) // loop over rows...
-        {
-            ifs >> miller[i*3] >> miller[i*3+1] >> miller[i*3+2];
-        }
+        if (!miller.empty()) { ifs.read(miller.data(), int(miller.size())); }
         ifs >> size;
     }
     Parallel::bcast_int(miller.data(), miller.size(), pw_world);
@@ -155,10 +215,7 @@ bool module_charge::read_rhog(const std::string& filename,
         if (pw_world.rank() == 0)
         {
             ifs >> size;
-            for (int i = 0; i < npwtot_in; ++i)
-            {
-                ifs >> rhog_in[i];
-            }
+            if (!rhog_in.empty()) { ifs.read(rhog_in.data(), npwtot_in); }
             ifs >> size;
         }
         Parallel::bcast_complex(rhog_in.data(), rhog_in.size(), pw_world);
@@ -234,8 +291,10 @@ bool module_charge::write_rhog(const std::string& fchg,
         return false;
     }
 
-    // only rank 0 in the domain writes the header; all ranks cooperate
-    // on sequential writes synchronized by barriers.
+    // Record lengths are int on disk. No writer can represent an overflowing header.
+    if (pw_rho->npwtot < 0 || pw_rho->npwtot > std::numeric_limits<int>::max() / 3) { return false; }
+    int gather = ModuleBase::cpu_scf_mode("on");
+    Parallel::reduce_min(gather, pw_world);
     const int irank = pw_world.rank();
     const int nrank = pw_world.size();
 
@@ -251,11 +310,16 @@ bool module_charge::write_rhog(const std::string& fchg,
     if (irank == 0)
     {
         ofs.open(fchg, std::ios::binary);
-        if (!ofs)
-        {
-            warn(os_warning, pw_world, "module_charge::write_rhog", "File I/O failure: cannot open file " + fchg);
-            return false;
-        }
+    }
+    bool opened = irank != 0 || bool(ofs);
+    Parallel::bcast_bool(opened, pw_world);
+    if (!opened)
+    {
+        warn(os_warning, pw_world, "module_charge::write_rhog", "File I/O failure: cannot open file " + fchg);
+        return false;
+    }
+    if (irank == 0)
+    {
         ofs.write(reinterpret_cast<char*>(&size), sizeof(size));
         ofs.write(reinterpret_cast<char*>(&gam), sizeof(gam));
         ofs.write(reinterpret_cast<char*>(&ngm_g), sizeof(ngm_g));
@@ -270,9 +334,21 @@ bool module_charge::write_rhog(const std::string& fchg,
             ofs.write(reinterpret_cast<char*>(&b[i]), sizeof(b[i]));
         }
         ofs.write(reinterpret_cast<char*>(&size), sizeof(size));
-        ofs.close();
+        if (!gather) { ofs.close(); }
     }
-    Parallel::barrier(pw_world);
+    if (gather)
+    {
+        bool ok = gather_records(ofs, *pw_rho, rhog, nspin, pw_world);
+        if (irank == 0)
+        {
+            ofs.close();
+            ok = ok && bool(ofs);
+            if (ok) { std::printf("CPU_CHARGE gathered=1 ranks=%d npw=%d spin=%d\n", nrank, ngm_g, nspin); }
+        }
+        Parallel::bcast_bool(ok, pw_world);
+        if (!ok) { warn(os_warning, pw_world, "module_charge::write_rhog", "Incomplete records in " + fchg); }
+        return ok;
+    }
     Parallel::barrier(pw_world);
 
     // write the G-vectors in Miller indices
