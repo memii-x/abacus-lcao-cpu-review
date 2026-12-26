@@ -59,7 +59,7 @@ struct ScalarGrid::Tile
     std::vector<TileAtom> atoms;
     std::vector<Pair> density;
     std::vector<Pair> potential;
-    bool prepare(const std::shared_ptr<BigGrid>& grid, const Bank& bank);
+    bool prepare(const std::shared_ptr<BigGrid>& grid, const Bank& bank, std::size_t elements);
     void contract(const double* dm, double* work, double* rho) const;
     void integrate(const double* v, double dr3, double* work, double* partial) const;
 };
@@ -67,7 +67,7 @@ struct ScalarGrid::Tile
 ScalarGrid::ScalarGrid() = default;
 ScalarGrid::~ScalarGrid() = default;
 
-bool ScalarGrid::Tile::prepare(const std::shared_ptr<BigGrid>& grid, const Bank& bank)
+bool ScalarGrid::Tile::prepare(const std::shared_ptr<BigGrid>& grid, const Bank& bank, std::size_t elements)
 {
     const int n = grid->get_atoms_num();
     if (!n) { return true; }
@@ -99,7 +99,7 @@ bool ScalarGrid::Tile::prepare(const std::shared_ptr<BigGrid>& grid, const Bank&
             }
             const auto offset = std::size_t(block->get_pointer() - bank.get_wrapper());
             if (block->get_row_size() != a->get_nw() || block->get_col_size() != other->get_nw()
-                || offset + std::size_t(a->get_nw()) * other->get_nw() > bank.get_nnr())
+                || offset > elements || std::size_t(a->get_nw()) * other->get_nw() > elements - offset)
             {
                 return false;
             }
@@ -178,10 +178,13 @@ std::shared_ptr<ScalarGrid> ScalarGrid::build(GintInfo& info, const Bank& bank)
     // Oversize layouts continue using the streaming grid kernels.
     const std::size_t limit = 512u * 1024 * 1024;
     const auto& grids = info.get_biggrids();
-    if (grids.empty() || !bank.get_nnr()) { return nullptr; }
+    // get_nnr() walks every atom pair. The bank is immutable throughout
+    // preparation, so each tile can check offsets against the same extent.
+    const std::size_t elements = bank.get_nnr();
+    if (grids.empty() || !elements) { return nullptr; }
     const int workers = std::min(teamsize(), static_cast<int>(grids.size()));
     std::size_t stride = 0;
-    long double bytes = static_cast<long double>(bank.get_nnr()) * sizeof(double) * (workers - 1);
+    long double bytes = static_cast<long double>(elements) * sizeof(double) * (workers - 1);
     for (const auto& grid : grids)
     {
         const std::size_t n = grid->get_atoms_num();
@@ -198,7 +201,7 @@ std::shared_ptr<ScalarGrid> ScalarGrid::build(GintInfo& info, const Bank& bank)
         std::shared_ptr<ScalarGrid> result(new ScalarGrid);
         result->workers_ = workers;
         result->stride_ = stride;
-        result->elements_ = bank.get_nnr();
+        result->elements_ = elements;
         result->tiles_.resize(grids.size());
         int failed = 0;
 #pragma omp parallel for num_threads(workers) schedule(dynamic) reduction(|:failed)
@@ -206,7 +209,7 @@ std::shared_ptr<ScalarGrid> ScalarGrid::build(GintInfo& info, const Bank& bank)
         {
             try
             {
-                if (!result->tiles_[i].prepare(grids[i], bank)) { failed = 1; }
+                if (!result->tiles_[i].prepare(grids[i], bank, elements)) { failed = 1; }
             }
             catch (const std::bad_alloc&) { failed = 1; }
         }
