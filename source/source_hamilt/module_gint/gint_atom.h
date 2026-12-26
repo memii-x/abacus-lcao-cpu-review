@@ -7,6 +7,8 @@
 namespace ModuleGint
 {
 
+struct SpdGradient;
+
 class GintAtom
 {
     public:
@@ -77,6 +79,14 @@ class GintAtom
             const std::vector<Vec3d>& coords, const int stride,
             T* phi, T* dphi_x, T* dphi_y, T* dphi_z) const;
 
+        bool has_spd_force_shells() const;
+        void set_spd_force(const std::vector<Vec3d>& coords, const double* weights,
+                           double* phi, SpdGradient* gradients) const;
+
+        // The dense scalar force uses all magnetic components of each shell.
+        void set_phi_dphi_shells(const std::vector<Vec3d>& coords, int stride,
+                                 double* phi, double* dx, double* dy, double* dz) const;
+
         /**
          * @brief Get the wave function values and its second derivative
          * 
@@ -99,6 +109,10 @@ class GintAtom
             T* ddphi_yy, T* ddphi_yz, T* ddphi_zz) const;
 
     private:
+        template <typename T, bool ByShell>
+        void set_phi_dphi_impl(const std::vector<Vec3d>& coords, int stride,
+                               T* phi, T* dphi_x, T* dphi_y, T* dphi_z) const;
+
         // the atom object
         const Atom* atom_ = nullptr;
         

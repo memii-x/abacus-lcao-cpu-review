@@ -61,6 +61,25 @@ void Center2_Orb::Orb21::init_radial_table()
     }
 }
 
+void Center2_Orb::Orb21::prepare_radial_table_tasks(const std::map<int, Numerical_Orbital_Lm>& precomputed_nA,
+                                                    std::vector<Center2_Orb::RadialTableTask>& tasks)
+{
+    const int LA1 = this->nA1.getL();
+    const int LA2 = this->nA2.getL();
+    for (int LA = std::abs(LA1 - LA2); LA <= LA1 + LA2; ++LA)
+    {
+        if ((LA - std::abs(LA1 - LA2)) % 2 == 1) // if LA+LB-LAB == odd, then Gaunt_Coefficients = 0
+        {
+            continue;
+        }
+
+        const Numerical_Orbital_Lm& nA_prod = precomputed_nA.at(LA);
+        std::map<int, Center2_Orb::Orb11>::iterator it
+            = this->orb11s.insert(std::make_pair(LA, Center2_Orb::Orb11(nA_prod, nB, psb_, this->MGT))).first;
+        it->second.prepare_radial_table_tasks(tasks);
+    }
+}
+
 void Center2_Orb::Orb21::init_radial_table(const std::set<size_t>& radials)
 {
     const Numerical_Orbital_Lm& nA_short = (this->nA1.getNr() <= this->nA2.getNr()) ? this->nA1 : this->nA2;
@@ -142,6 +161,20 @@ ModuleBase::Vector3<double> Center2_Orb::Orb21::cal_grad_overlap(const ModuleBas
                                                                  const int& mA2,
                                                                  const int& mB) const
 {
+    return cal_grad_overlap_impl(RA, RB, mA1, mA2, mB, false);
+}
+
+ModuleBase::Vector3<double> Center2_Orb::Orb21::cal_overlap_interpolant_gradient(
+    const ModuleBase::Vector3<double>& RA, const ModuleBase::Vector3<double>& RB,
+    const int mA1, const int mA2, const int mB) const
+{
+    return cal_grad_overlap_impl(RA, RB, mA1, mA2, mB, true);
+}
+
+ModuleBase::Vector3<double> Center2_Orb::Orb21::cal_grad_overlap_impl(
+    const ModuleBase::Vector3<double>& RA, const ModuleBase::Vector3<double>& RB,
+    const int mA1, const int mA2, const int mB, const bool differentiate_interpolant) const
+{
     const int LA1 = this->nA1.getL();
     const int LA2 = this->nA2.getL();
     const int idx1 = this->MGT.get_lm_index(LA1, mA1);
@@ -163,7 +196,10 @@ ModuleBase::Vector3<double> Center2_Orb::Orb21::cal_grad_overlap(const ModuleBas
                 continue;
             }
 
-            grad_overlap += Gaunt_real_A1_A2_A12 * orb11.second.cal_grad_overlap(RA, RB, mA, mB);
+            const auto gradient = differentiate_interpolant
+                ? orb11.second.cal_overlap_interpolant_gradient(RA, RB, mA, mB)
+                : orb11.second.cal_grad_overlap(RA, RB, mA, mB);
+            grad_overlap += Gaunt_real_A1_A2_A12 * gradient;
         }
     }
 

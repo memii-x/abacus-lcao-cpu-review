@@ -4,6 +4,10 @@
 #include "source_base/timer.h"
 #include "source_base/tool_quit.h"
 #include "source_cell/nonlocal_info_base.h"
+#include "source_basis/module_nao/radial_collection.h"
+#include "source_lcao/module_rt/zone_policy.h"
+
+#include <stdexcept>
 
 PosOpBasis::PosOpBasis()
 {
@@ -11,6 +15,49 @@ PosOpBasis::PosOpBasis()
 
 PosOpBasis::~PosOpBasis()
 {
+}
+
+void PosOpBasis::build_onsite(const UnitCell& ucell, const LCAO_Orbitals& orb,
+                             const RadialCollection& onsite, const std::vector<int>& channels)
+{
+    build_orbs(ucell, orb, false);
+    orbs_onsite.resize(orb.get_ntype());
+    const int kmesh = orb.get_kmesh() * 4 + 1;
+    for (int ket_type = 0; ket_type < orb.get_ntype(); ++ket_type)
+    {
+        const int ket_l = channels.at(ket_type);
+        if (ket_l < 0) { continue; }
+        // Use the very same smoothed first-zeta radial object as the onsite
+        // Hamiltonian. Neither the unmodified NAO nor a beta projector agrees.
+        onsite(ket_type, ket_l, 0).to_numerical_orbital_lm(
+            orbs_onsite[ket_type], kmesh, orb.get_dk(), false, false);
+    }
+    // Radial conversion can insert a new grid into the shared Bessel pool,
+    // invalidating pointers to its vector elements. Acquire the table only
+    // after every onsite radial has been converted.
+    setup_tables(orb);
+    for (int ket_type = 0; ket_type < orb.get_ntype(); ++ket_type)
+    {
+        const int ket_l = channels.at(ket_type);
+        if (ket_l < 0) { continue; }
+        for (int bra_type = 0; bra_type < orb.get_ntype(); ++bra_type)
+        {
+            for (int bra_l = 0; bra_l <= orb.Phi[bra_type].getLmax(); ++bra_l)
+            {
+                for (int bra_n = 0; bra_n < orb.Phi[bra_type].getNchi(bra_l); ++bra_n)
+                {
+                    auto& overlap = center2_orb11[bra_type][ket_type][bra_l][bra_n][ket_l];
+                    overlap.emplace(0, Center2_Orb::Orb11(
+                        orbs[bra_type][bra_l][bra_n], orbs_onsite[ket_type], psb_, MGT));
+                    overlap.at(0).init_radial_table();
+                    auto& position = center2_orb21_r[bra_type][ket_type][bra_l][bra_n][ket_l];
+                    position.emplace(0, Center2_Orb::Orb21(
+                        orbs[bra_type][bra_l][bra_n], orb_r, orbs_onsite[ket_type], psb_, MGT));
+                    position.at(0).init_radial_table();
+                }
+            }
+        }
+    }
 }
 
 void PosOpBasis::setup_tables(const LCAO_Orbitals& orb)
@@ -92,6 +139,58 @@ void PosOpBasis::build_orbs(const UnitCell& ucell, const LCAO_Orbitals& orb, boo
                            false,
                            true,
                            cal_force);
+}
+
+void PosOpBasis::build_orbs_r_prod(const LCAO_Orbitals& orb, bool cal_force)
+{
+    orbs_r_prod.clear();
+    orbs_r_prod.resize(orb.get_ntype());
+    const int LA2 = orb_r.getL();
+    for (int TA = 0; TA < orb.get_ntype(); ++TA)
+    {
+        orbs_r_prod[TA].resize(orb.Phi[TA].getLmax() + 1);
+        for (int LA = 0; LA <= orb.Phi[TA].getLmax(); ++LA)
+        {
+            orbs_r_prod[TA][LA].resize(orb.Phi[TA].getNchi(LA));
+            for (int NA = 0; NA < orb.Phi[TA].getNchi(LA); ++NA)
+            {
+                const Numerical_Orbital_Lm& nA1 = orbs[TA][LA][NA];
+                const Numerical_Orbital_Lm& nA_short = (nA1.getNr() <= orb_r.getNr()) ? nA1 : orb_r;
+
+                std::vector<double> nA_tmp(nA_short.getNr());
+                for (size_t ir = 0; ir != nA_tmp.size(); ++ir)
+                {
+                    nA_tmp[ir] = nA1.getPsi(ir) * orb_r.getPsi(ir);
+                }
+
+                const int LA1 = nA1.getL();
+                for (int LA_prod = std::abs(LA1 - LA2); LA_prod <= LA1 + LA2; ++LA_prod)
+                {
+                    if ((LA_prod - std::abs(LA1 - LA2)) % 2 == 1)
+                    {
+                        continue;
+                    }
+
+                    orbs_r_prod[TA][LA][NA][LA_prod].set_orbital_info(
+                        nA_short.getLabel(),
+                        nA_short.getType(),
+                        LA_prod,
+                        1,
+                        nA_short.getNr(),
+                        nA_short.getRab(),
+                        nA_short.getRadial(),
+                        Numerical_Orbital_Lm::Psi_Type::Psi,
+                        nA_tmp.data(),
+                        nA_short.getNk(),
+                        nA_short.getDk(),
+                        nA_short.getDruniform(),
+                        false,
+                        true,
+                        cal_force);
+                }
+            }
+        }
+    }
 }
 
 void PosOpBasis::build_nonlocal_orbs(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal_force)
@@ -220,8 +319,24 @@ void PosOpBasis::build(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal
     ModuleBase::TITLE("PosOpBasis", "build");
     ModuleBase::timer::start("PosOpBasis", "build");
 
+    center2_orb11.clear();
+    center2_orb21_r.clear();
+
+    const char* mode = std::getenv("ABACUS_RT_RADIAL");
+    const bool check = mode && std::string(mode) == "check";
+    const bool batch = check || module_rt::zone_policy::selected(mode, "batch", module_rt::zone_policy::automatic());
+    // Build all orbitals and shared r*phi product orbitals before setup_tables
+    // so sb_pool cannot reallocate after psb_ is acquired.
+    psb_ = nullptr;
+    if (batch)
+    {
+        build_orbs(ucell, orb, cal_force);
+        build_orbs_r_prod(orb, cal_force);
+    }
     setup_tables(orb);
-    build_orbs(ucell, orb, cal_force);
+    if (!batch) { build_orbs(ucell, orb, cal_force); }
+
+    std::vector<Center2_Orb::RadialTableTask> tasks;
 
     // build center2_orb11 and center2_orb21_r tables
     for (int TA = 0; TA < orb.get_ntype(); ++TA)
@@ -236,8 +351,14 @@ void PosOpBasis::build(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal
                     {
                         for (int NB = 0; NB < orb.Phi[TB].getNchi(LB); ++NB)
                         {
-                            center2_orb11[TA][TB][LA][NA][LB].insert(
-                                std::make_pair(NB, Center2_Orb::Orb11(orbs[TA][LA][NA], orbs[TB][LB][NB], psb_, MGT)));
+                            std::map<size_t, Center2_Orb::Orb11>::iterator it
+                                = center2_orb11[TA][TB][LA][NA][LB]
+                                      .insert(std::make_pair(
+                                          NB,
+                                          Center2_Orb::Orb11(orbs[TA][LA][NA], orbs[TB][LB][NB], psb_, MGT)))
+                                      .first;
+                            if (batch) { it->second.prepare_radial_table_tasks(tasks); }
+                            else { it->second.init_radial_table(); }
                         }
                     }
                 }
@@ -257,8 +378,14 @@ void PosOpBasis::build(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal
                     {
                         for (int NB = 0; NB < orb.Phi[TB].getNchi(LB); ++NB)
                         {
-                            center2_orb21_r[TA][TB][LA][NA][LB].insert(
-                                std::make_pair(NB, Center2_Orb::Orb21(orbs[TA][LA][NA], orb_r, orbs[TB][LB][NB], psb_, MGT)));
+                            std::map<size_t, Center2_Orb::Orb21>::iterator it
+                                = center2_orb21_r[TA][TB][LA][NA][LB]
+                                      .insert(std::make_pair(
+                                          NB,
+                                          Center2_Orb::Orb21(orbs[TA][LA][NA], orb_r, orbs[TB][LB][NB], psb_, MGT)))
+                                      .first;
+                            if (batch) { it->second.prepare_radial_table_tasks(orbs_r_prod[TA][LA][NA], tasks); }
+                            else { it->second.init_radial_table(); }
                         }
                     }
                 }
@@ -266,42 +393,18 @@ void PosOpBasis::build(const UnitCell& ucell, const LCAO_Orbitals& orb, bool cal
         }
     }
 
-    for (auto& co1: center2_orb11)
+    if (batch) { Center2_Orb::cal_ST_Phi12_R_batch(tasks, psb_); }
+    if (check)
     {
-        for (auto& co2: co1.second)
+        for (const auto& task : tasks)
         {
-            for (auto& co3: co2.second)
+            std::vector<double> values(task.rmesh);
+            std::vector<double> derivatives(task.rmesh);
+            Center2_Orb::cal_ST_Phi12_R(task.job, task.l, *task.n1, *task.n2,
+                                        task.rmesh, values, derivatives, psb_);
+            if (values != *task.rs || derivatives != *task.drs)
             {
-                for (auto& co4: co3.second)
-                {
-                    for (auto& co5: co4.second)
-                    {
-                        for (auto& co6: co5.second)
-                        {
-                            co6.second.init_radial_table();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for (auto& co1: center2_orb21_r)
-    {
-        for (auto& co2: co1.second)
-        {
-            for (auto& co3: co2.second)
-            {
-                for (auto& co4: co3.second)
-                {
-                    for (auto& co5: co4.second)
-                    {
-                        for (auto& co6: co5.second)
-                        {
-                            co6.second.init_radial_table();
-                        }
-                    }
-                }
+                throw std::runtime_error("Batched position integrals differ from individual radial tables");
             }
         }
     }

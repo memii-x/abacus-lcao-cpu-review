@@ -21,6 +21,9 @@
 namespace ModuleGint
 {
 
+class PauliGrid;
+class LocalFieldTrial;
+
 class GintInfo
 {
     public:
@@ -46,7 +49,15 @@ class GintInfo
 
     static GintInfo* make_test_instance_ptr(const UnitCell& ucell, std::vector<int> ijr_info)
     {
+        return make_test_instance_ptr(ucell, std::move(ijr_info), 1, false);
+    }
+
+    static GintInfo* make_test_instance_ptr(const UnitCell& ucell, std::vector<int> ijr_info,
+                                           const int nspin, const bool domag)
+    {
         GintInfo* info = new GintInfo();
+        info->nspin_ = nspin;
+        info->domag_ = domag;
         info->ucell_ = &ucell;
         info->ijr_info_ = std::move(ijr_info);
         return info;
@@ -65,6 +76,47 @@ class GintInfo
     GintPrecision get_exec_precision() const { return exec_precision_; }
     int get_nspin() const { return nspin_; }
     bool get_domag() const { return domag_; }
+#ifdef __MPI
+    void pair_slabs(const Parallel::ParaWorld& pool, Grid_Driver& gd, int step);
+    const DivideInfo* paired_grid() const;
+    const DivideInfo* trial_layout(bool native) const;
+    bool matches_native_slab(int nx, int ny, int nz, int first, int planes, int points) const;
+#endif
+    const PauliGrid* pauli_grid();
+    const PauliGrid* pauli_grid(bool automatic);
+    const PauliGrid* scalar_grid(const HContainer<double>& bank);
+
+    // Borrow the solver's trial for this grid only, through one full map.
+    // No state is shared across grids, threads or successive force calls.
+    class FieldScope
+    {
+      public:
+        FieldScope(GintInfo* grid, LocalFieldTrial* trial) : grid_(grid)
+        {
+            if (grid_)
+            {
+                saved_ = grid_->field_;
+                grid_->field_ = trial;
+            }
+        }
+        ~FieldScope() { if (grid_) { grid_->field_ = saved_; } }
+        FieldScope(const FieldScope&) = delete;
+        FieldScope& operator=(const FieldScope&) = delete;
+
+      private:
+        GintInfo* grid_;
+        LocalFieldTrial* saved_ = nullptr;
+    };
+    LocalFieldTrial* field_trial() const { return field_; }
+    void enable_scalar_planning(int recovered_ranks)
+    {
+        automatic_scalar_ = true;
+        automatic_boxes_ = true;
+        recovered_ranks_ = recovered_ranks;
+    }
+    void enable_box_balancing() { automatic_boxes_ = true; }
+    bool automatic_scalar() const { return automatic_scalar_; }
+    bool automatic_boxes() const { return automatic_boxes_; }
     bool use_gpu() const { return use_gpu_; }
     void set_exec_precision(const GintPrecision precision) { exec_precision_ = precision; }
 
@@ -137,11 +189,16 @@ class GintInfo
     // total num of atomic orbitals on this proc
     int lgd_ = 0;
 
+    std::shared_ptr<const PauliGrid> panels_;
+    bool automatic_scalar_ = false;
+    bool automatic_boxes_ = false;
+    int recovered_ranks_ = 0;
     GintPrecision exec_precision_ = GintPrecision::fp64;
     int nspin_ = 1;
     bool gamma_only_ = false;
     bool domag_ = false;
     bool use_gpu_ = false;
+    LocalFieldTrial* field_ = nullptr;
 
     #ifdef __CUDA
     public:

@@ -27,9 +27,15 @@ class PhiOperator
     // set the big grid that the phiOperator is associated with
     void set_bgrid(std::shared_ptr<const BigGrid> biggrid);
 
+    // Integrate the requested Pauli potentials against the same spatial AO table.
+    void integrate_pauli_potential(const double* phi, const std::vector<const double*>& potential,
+                                   double dr3, bool transverse, std::vector<double>& weighted,
+                                   std::vector<HContainer<double>>& integrals) const;
+
     // getter
     int get_rows() const {return rows_;}
     int get_cols() const {return cols_;}
+    std::pair<int, int> pair_range(int i, int j) const { return get_atom_pair_start_end_idx_(i, j); }
 
     // get phi of the big grid
     // the dimension of phi is num_mgrids * (\sum_{i=0}^{atoms_->size()} atoms_[i]->nw)

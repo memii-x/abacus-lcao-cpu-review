@@ -7,6 +7,7 @@
 #include "source_base/ylm.h"
 
 #include "gtest/gtest.h"
+#include <array>
 #include <chrono>
 #include <cstring>
 using iclock = std::chrono::high_resolution_clock;
@@ -66,6 +67,112 @@ void TwoCenterIntegratorTest::SetUp()
 void TwoCenterIntegratorTest::TearDown()
 {
     delete[] file;
+}
+
+TEST_F(TwoCenterIntegratorTest, RepeatedDisplacement)
+{
+    nfile = 2;
+    orb.build(nfile, file, 'o');
+    ModuleBase::SphericalBesselTransformer sbt;
+    orb.set_transformer(sbt);
+    const double rmax = orb.rcut_max() * 2.0;
+    const int nr = static_cast<int>(rmax / 0.01) + 1;
+    orb.set_uniform_grid(true, nr, rmax, 'i', true);
+    S_intor.tabulate(orb, orb, 'S', nr, rmax);
+    T_intor.tabulate(orb, orb, 'T', nr, rmax);
+    ASSERT_GE(orb(1).lmax(), 3);
+
+    using Result = std::array<double, 4>;
+    using Point = ModuleBase::Vector3<double>;
+    const Point points[] = {{0.0, 0.0, 0.0}, {1.0, 2.0, 3.0},
+                            {-1.0, 2.0, 3.0}, {0.0, -0.0, 1.0}};
+    const Point other(0.5, 0.25, -0.5);
+    const auto eval = [&](const TwoCenterIntegrator& op, int l, const Point& point, bool derivatives)
+    {
+        Result result = {};
+        double* grad = derivatives ? result.data() + 1 : nullptr;
+        op.calculate(1, l, 0, 0, 1, l, 0, 0, point, result.data(), grad);
+        return result;
+    };
+    // Hessians use the original complete Gaunt sum. Compare both radial
+    // operators and every magnetic pair in the s, p, d and f shells.
+    for (const auto* op : {&S_intor, &T_intor})
+    {
+        for (int a = 0; a <= 3; ++a)
+        {
+            for (int b = 0; b <= 3; ++b)
+            {
+                for (int u = -a; u <= a; ++u)
+                {
+                    for (int v = -b; v <= b; ++v)
+                    {
+                        Result full = {};
+                        Result cached = {};
+                        double hessian[9] = {};
+                        op->calculate(1, a, 0, u, 1, b, 0, v, other, full.data(), full.data()+1, hessian);
+                        op->calculate(1, a, 0, u, 1, b, 0, v, other, cached.data(), cached.data()+1);
+                        for (int j = 0; j < 4; ++j) { EXPECT_NEAR(full[j], cached[j], 1.e-12); }
+                    }
+                }
+            }
+        }
+    }
+    // Force a miss before each reference. In the parallel pass the same
+    // worker reuses degree 6 for smaller shells and changes radial operator.
+    Result reference[4][2];
+    for (int i = 0; i < 4; ++i)
+    {
+        eval(S_intor, 0, other, false);
+        eval(S_intor, 0, other, true);
+        reference[i][0] = eval(S_intor, 1, points[i], false);
+        reference[i][1] = eval(S_intor, 1, points[i], true);
+    }
+    Result actual[64][2];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int i = 0; i < 64; ++i)
+    {
+        const Point& r = points[i % 4];
+        eval(T_intor, 3, r, true);
+        eval(T_intor, 3, r, false);
+        eval(S_intor, 0, r, true);
+        actual[i][0] = eval(S_intor, 1, r, false);
+        actual[i][1] = eval(S_intor, 1, r, true);
+    }
+    for (int i = 0; i < 64; ++i)
+    {
+        for (int mode = 0; mode < 2; ++mode)
+        {
+            const auto* expected = reference[i % 4][mode].data();
+            const auto* observed = actual[i][mode].data();
+            EXPECT_EQ(0, std::memcmp(expected, observed, 4 * sizeof(double)));
+        }
+    }
+    // Replacing a table on the same object at an identical query must
+    // invalidate all thread-local radial runs. The Cartesian directions
+    // in points[1] and points[2] have identical radius.
+    const auto expected_t = eval(T_intor, 1, points[1], true);
+    const auto before = eval(S_intor, 1, points[1], true);
+    S_intor.tabulate(orb, orb, 'T', nr, rmax);
+    const auto after = eval(S_intor, 1, points[1], true);
+    EXPECT_GT(std::abs(before[0] - expected_t[0]), 1.e-10);
+    for (int j = 0; j < 4; ++j) { EXPECT_NEAR(expected_t[j], after[j], 1.e-12); }
+    for (const auto& r : {points[1], points[2], other})
+    {
+        for (int z : {0, 1})
+        {
+            for (int m : {0, 1, -1})
+            {
+                Result ref = {};
+                Result got = {};
+                double hess[9] = {};
+                S_intor.calculate(0, 1, 0, m, 1, 1, z, -m, r, ref.data(), ref.data()+1, hess);
+                S_intor.calculate(0, 1, 0, m, 1, 1, z, -m, r, got.data(), got.data()+1);
+                for (int j = 0; j < 4; ++j) { EXPECT_NEAR(ref[j], got[j], 1.e-12); }
+            }
+        }
+    }
 }
 
 TEST_F(TwoCenterIntegratorTest, FiniteDifference)
