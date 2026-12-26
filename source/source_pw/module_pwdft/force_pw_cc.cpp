@@ -1,4 +1,10 @@
+#include "source_base/cpu_scf.h"
+#include "force_phases.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "force_pw.h"
+#include "source_estate/module_charge/radial_table.h"
 #include "stress_func.h"
 #include "source_base/parallel_reduce.h"
 // new
@@ -36,6 +42,21 @@ void Forces<FPTYPE, Device>::cal_force_cc(ModuleBase::matrix& forcecc,
                                           const bool domag,
                                           const bool domag_z,
                                           const int gga_grad)
+{
+    this->cal_force_cc_phased(forcecc, rho_basis, chr, numeric, ucell_in, nspin, domag, domag_z, gga_grad, nullptr);
+}
+
+template <typename FPTYPE, typename Device>
+void Forces<FPTYPE, Device>::cal_force_cc_phased(ModuleBase::matrix& forcecc,
+                                          const ModulePW::PW_Basis* const rho_basis,
+                                          const Charge* const chr,
+                                          const bool* numeric,
+                                          UnitCell& ucell_in,
+                                          const int nspin,
+                                          const bool domag,
+                                          const bool domag_z,
+                                          const int gga_grad,
+                                          const ModulePW::ForcePhases* phases)
 {
     ModuleBase::TITLE("Forces", "cal_force_cc");
     // recalculate the exchange-correlation potential.
@@ -166,6 +187,10 @@ void Forces<FPTYPE, Device>::cal_force_cc(ModuleBase::matrix& forcecc,
 
     double* tau_it_d = tau_d;  // the start address of each atom type's tau
     double* force_it_d = force_d;
+    const bool reuse = this->device == base_device::CpuDevice && module_charge::radial::requested(*rho_basis);
+#ifdef _OPENMP
+    const bool split_atoms = ModuleBase::cpu_scf_mode("on") && !omp_in_parallel();
+#endif
     for (int it = 0; it < ucell_in.ntype; ++it)
     {
         if (ucell_in.atoms[it].ncpp.nlcc)
@@ -177,15 +202,16 @@ void Forces<FPTYPE, Device>::cal_force_cc(ModuleBase::matrix& forcecc,
             //                                 ucell_in.atoms[it].ncpp.rab,
             //                                 ucell_in.atoms[it].ncpp.rho_atc,
             //                                 rhocg);
-            this->deriv_drhoc(numeric,
-                              ucell_in.atoms[it].ncpp.msh,
-                              ucell_in.atoms[it].ncpp.r.data(),
-                              ucell_in.atoms[it].ncpp.rab.data(),
-                              ucell_in.atoms[it].ncpp.rho_atc.data(),
-                              rhocg,
-                              rho_basis,
-                              1,
-                              ucell_in);
+            const auto& pp = ucell_in.atoms[it].ncpp;
+            // Preserve the original pointer-to-bool argument of deriv_drhoc.
+            const bool numeric_input = numeric != nullptr;
+            const module_charge::radial::Input key{it, pp.msh, pp.r.data(), pp.rab.data(), pp.rho_atc.data(),
+                                                    numeric_input, rho_basis->ngg, rho_basis->gg_uniq,
+                                                    ucell_in.tpiba2, ucell_in.omega};
+            module_charge::radial::evaluate<module_charge::radial::Path::ForceCC>(reuse, key, rhocg, [&]() {
+                this->deriv_drhoc(numeric_input, pp.msh, pp.r.data(), pp.rab.data(), pp.rho_atc.data(),
+                                  rhocg, rho_basis, 1, ucell_in);
+            });
                          
             for (int ig = 0; ig < rho_basis->npw; ig++)
             {
@@ -202,7 +228,10 @@ void Forces<FPTYPE, Device>::cal_force_cc(ModuleBase::matrix& forcecc,
                     rho_basis->npw, ucell_in.omega, ucell_in.tpiba, ucell_in.atoms[it].na
                 );
             } else {
-                #pragma omp for
+                // Each atom owns one force row; keep its G sum in the original order.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(split_atoms)
+#endif
                 for(int ia = 0; ia < ucell_in.atoms[it].na; ia++)
                 {
                     double fx = 0.0, fy = 0.0, fz = 0.0;
@@ -211,10 +240,14 @@ void Forces<FPTYPE, Device>::cal_force_cc(ModuleBase::matrix& forcecc,
                     {
                         const std::complex<double> psiv_conj = conj(psiv[ig]);
 
-                        const double arg = ModuleBase::TWO_PI * (gv_h[ig * 3] * tau_h[iat * 3]
-                             + gv_h[ig * 3 + 1] * tau_h[iat * 3 + 1] + gv_h[ig * 3 + 2] * tau_h[iat * 3 + 2]);
                         double sinp, cosp;
-                        ModuleBase::libm::sincos(arg, &sinp, &cosp);
+                        if (phases) { phases->evaluate(iat, ig, sinp, cosp); }
+                        else
+                        {
+                            const double arg = ModuleBase::TWO_PI * (gv_h[ig * 3] * tau_h[iat * 3]
+                             + gv_h[ig * 3 + 1] * tau_h[iat * 3 + 1] + gv_h[ig * 3 + 2] * tau_h[iat * 3 + 2]);
+                            ModuleBase::libm::sincos(arg, &sinp, &cosp);
+                        }
                         const std::complex<double> expiarg = std::complex<double>(sinp, cosp);
 
                         const std::complex<double> tmp_var = psiv_conj * expiarg * ucell_in.tpiba * ucell_in.omega * rhocgigg_vec[ig];
