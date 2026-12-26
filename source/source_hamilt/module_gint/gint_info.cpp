@@ -1,4 +1,5 @@
 #include "grid_policy.h"
+#include "grid_support.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -451,6 +452,30 @@ void GintInfo::init_trace_lo_(const UnitCell& ucell, const int nspin)
 
 void GintInfo::init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd)
 {
+    // Partitioned CPU grids can own many atoms without ever using all
+    // their pair images together. Only narrow the grid-local matrix, never
+    // the Hamiltonian or density matrix owned by the electronic solver.
+    std::unique_ptr<GridSupport> support;
+    const bool partitioned = get_bgrids_num() < unitcell_info_->get_bgrids_num();
+    if (partitioned && !gamma_only_ && !use_gpu_ && ModuleBase::cpu_grid_requested())
+    {
+        try
+        {
+            support.reset(new GridSupport(ucell.nat));
+            for (int block = 0; block < get_bgrids_num(); ++block)
+            {
+                for (const auto* atom : biggrids_[block]->get_atoms())
+                {
+                    support->add(atom->get_iat(), atom->get_R(), block);
+                }
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            support.reset();
+        }
+    }
+    long long skipped = 0;
     HContainer<double> hr_gint_local(ucell.nat);
     // prepare the row_index and col_index for construct AtomPairs, they are
     // same, name as orb_index
@@ -495,6 +520,11 @@ void GintInfo::init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd)
                             if (distance < rcut - 1.0e-15) {
                                 // calculate R index
                                 auto& R_index = gd.getBox(ad);
+                                if (support && !support->shares_block(iat1, iat2, R_index))
+                                {
+                                    skipped += static_cast<long long>(atom1->nw) * atom2->nw;
+                                    continue;
+                                }
                                 // insert this atom-pair into this->hr_gint
                                 hamilt::AtomPair<double> tmp_atom_pair(
                                     iat1,
@@ -511,6 +541,10 @@ void GintInfo::init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd)
                     }
                 }
             }
+    }
+    if (support)
+    {
+        std::printf("CPU_GRID_SUPPORT skipped_elements=%lld blocks=%d\n", skipped, get_bgrids_num());
     }
     this->ijr_info_ = hr_gint_local.get_ijr_info();
     ModuleBase::Memory::record("GintInfo::ijr_info_", (long long)(sizeof(int) * ijr_info_.size()), true);
