@@ -1,3 +1,4 @@
+#include "../dmr_phases.h"
 #include <chrono>
 
 #include "gmock/gmock.h"
@@ -443,6 +444,32 @@ TEST_F(DMTest, cal_DMR_soc_pauli_branch)
 #ifdef __MPI
     delete pv_soc;
 #endif
+}
+
+TEST(ImagePhases, SignedImagesSingleKAndEviction)
+{
+    using C = std::complex<double>;
+    using R = ModuleBase::Vector3<int>;
+    const std::vector<ModuleBase::Vector3<double>> points{{0.,0.,0.}, {0.25,0.,0.}};
+    module_dm::ImagePhases<C> empty(points, 0, 2, 0);
+    EXPECT_FALSE(empty.available());
+    module_dm::ImagePhases<C> cache(points, 1, 1, 4096);
+    ASSERT_TRUE(cache.available());
+    EXPECT_NEAR(std::abs(cache.get(R(1,0,0))[0] - C(0,1)), 0., 1.e-14);
+    cache.get(R(1,0,0));
+    EXPECT_EQ(1u, cache.hits);
+    EXPECT_NEAR(std::abs(cache.get(R(-1,0,0))[0] - C(0,-1)), 0., 1.e-14);
+    cache.get(R(1,1024,0));
+    cache.get(R(1,0,0));
+    EXPECT_EQ(4u, cache.misses);
+    EXPECT_EQ(2u, cache.stored_values());
+    module_dm::ImagePhases<C> next(points, 0, 2, 4096);
+    ASSERT_TRUE(next.available());
+    EXPECT_EQ(0u, next.stored_values());
+    const auto* values = next.get(R(-1,0,0));
+    EXPECT_EQ(2u, next.stored_values());
+    EXPECT_EQ(C(1,0), values[0]);
+    EXPECT_NEAR(std::abs(values[1] - C(0,-1)), 0., 1.e-14);
 }
 
 int main(int argc, char** argv)
