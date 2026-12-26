@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cmath>
 #include <complex>
+#include <limits>
 #include <vector>
 
 namespace ModulePW
@@ -17,12 +19,28 @@ struct ForcePhases
     int stride[3] = {};
     std::vector<Index> indices;
 
+    static bool valid_index(double h, int extent)
+    {
+        return std::isfinite(h) && std::abs(h) <= extent && std::trunc(h) == h;
+    }
+
+    // Compare two evaluations of the same three-term dot product. Each
+    // rounded product and its two additions contribute at most gamma_3
+    // times the absolute sum. Allow both evaluations (including FMA)
+    // and rounding of that sum. No absolute floor for small cells or G=0.
+    static bool matches_component(double a, double b, double c, double stored)
+    {
+        const double scale = std::abs(a) + std::abs(b) + std::abs(c);
+        return std::isfinite(scale) && std::isfinite(stored)
+            && std::abs((a+b+c) - stored) <= 8.0 * std::numeric_limits<double>::epsilon() * scale;
+    }
+
     void evaluate(int atom, int ig, double& sine, double& cosine) const
     {
         const Index h = indices[ig];
-        const auto a = axes[0][atom * stride[0] + h.x];
-        const auto b = axes[1][atom * stride[1] + h.y];
-        const auto c = axes[2][atom * stride[2] + h.z];
+        const auto a = axes[0][static_cast<std::size_t>(atom) * stride[0] + h.x];
+        const auto b = axes[1][static_cast<std::size_t>(atom) * stride[1] + h.y];
+        const auto c = axes[2][static_cast<std::size_t>(atom) * stride[2] + h.z];
         const double re = a.real() * b.real() - a.imag() * b.imag();
         const double im = a.imag() * b.real() + a.real() * b.imag();
         cosine = re * c.real() - im * c.imag();

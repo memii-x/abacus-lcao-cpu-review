@@ -1,3 +1,4 @@
+#include "../force_phases.h"
 #include "../spatial_tiles.h"
 #include <gtest/gtest.h>
 
@@ -30,4 +31,26 @@ TEST(SpatialTiles, RetainRealSavingsAndHandleEmptySlabs)
     const Shape deep = {{4, 3, 6}};
     EXPECT_EQ((Shape{{4,3,4}}), choose(mesh, deep, 8, scale));
     EXPECT_EQ(deep, choose(mesh, deep, 0, scale));
+}
+
+TEST(ForcePhases, RoundoffScalesWithProductsAndRejectsInvalidInput)
+{
+    using Check = ModulePW::ForcePhases;
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_TRUE(Check::valid_index(-7., 7));
+    EXPECT_FALSE(Check::valid_index(7.1, 8));
+    EXPECT_FALSE(Check::valid_index(-8., 7));
+    EXPECT_FALSE(Check::valid_index(nan, 7));
+    EXPECT_FALSE(Check::valid_index(inf, 7));
+    EXPECT_FALSE(Check::matches_component(nan, 0., 0., 0.));
+    EXPECT_FALSE(Check::matches_component(1., 0., 0., inf));
+    EXPECT_FALSE(Check::matches_component(0., 0., 0., 1.e-30));
+    for (double s : {1.e-20, 1., 1.e20})
+    {
+        EXPECT_TRUE(Check::matches_component(s, -s, 0., 2.e-16*s));
+        EXPECT_TRUE(Check::matches_component(s, s, s, std::nextafter(3*s, 0.)));
+        EXPECT_FALSE(Check::matches_component(s, -s, 0., 1.e-10*s));
+        EXPECT_FALSE(Check::matches_component(s, s, s, -3*s));
+    }
 }

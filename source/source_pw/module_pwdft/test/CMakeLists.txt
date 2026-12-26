@@ -5,7 +5,7 @@ abacus_disable_feature_definitions(__EXX)
 
 AddTest(
   TARGET MODULE_PW_cpu_plans
-  SOURCES cpu_plans_test.cpp
+  SOURCES test_cpu_plans.cpp
 )
 
 AddTest(
