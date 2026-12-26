@@ -123,6 +123,55 @@ TEST(GridBoxes, TrimOnlyEmptyOuterPlanesOnEachAxis)
     EXPECT_EQ(6 * 5 * 8, fft[0].volume() + fft[1].volume() + fft[2].volume());
 }
 
+TEST(GridBoxes, LocalAndWireOffsetsMatchForUnequalStrides)
+{
+    const GridBox full = {{1, 3, 2}, {5, 8, 6}};
+    for (int x = 0; x < 6; ++x)
+    {
+        for (int y = 1; y < 9; ++y)
+        {
+            for (int z = 0; z < 7; ++z)
+            {
+                const GridBox part = {{x, y, z}, {x + 3, y + 6, z + 5}};
+                std::vector<int> source;
+                std::vector<int> target;
+                full.local_rows(part, [&](int a, int b, int n) {
+                    for (int j = 0; j < n; ++j)
+                    {
+                        source.push_back(a + j);
+                        target.push_back(b + j);
+                    }
+                });
+                std::size_t i = 0;
+                for (int u = 1; u < 5; ++u)
+                {
+                    for (int v = 3; v < 8; ++v)
+                    {
+                        for (int w = 2; w < 6; ++w)
+                        {
+                            if (u < x || u >= x + 3 || v < y || v >= y + 6 || w < z || w >= z + 5)
+                            {
+                                continue;
+                            }
+                            ASSERT_LT(i, source.size());
+                            EXPECT_EQ((u - 1) * 20 + (v - 3) * 4 + w - 2, source[i]);
+                            EXPECT_EQ((u - x) * 30 + (v - y) * 5 + w - z, target[i]);
+                            ++i;
+                        }
+                    }
+                }
+                ASSERT_EQ(i, source.size());
+                const bool contiguous = i && source.back() - source.front() + 1 == static_cast<int>(i);
+                const int start = contiguous ? source.front() : -1;
+                EXPECT_EQ(start, full.contiguous_offset(part));
+                part.rows(full, [&](int offset, int wire, int n) {
+                    for (int j = 0; j < n; ++j) { EXPECT_EQ(target.at(wire + j), offset + j); }
+                });
+            }
+        }
+    }
+}
+
 TEST(GridBoxes, NoGainKeepsOriginalOwners)
 {
     std::vector<int> widths(2 * 3 * 4, 64);

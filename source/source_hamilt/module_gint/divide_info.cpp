@@ -83,39 +83,57 @@ struct DivideInfo::Exchange
         const auto& src = reverse ? grid_boxes : fft_boxes;
         const auto& dst = reverse ? fft_boxes : grid_boxes;
         const int tag = reverse ? density_tag : potential_tag;
+        const auto apply = [reverse](const double* input, double* output, int n) {
+            if (reverse)
+            {
+                for (int i = 0; i < n; ++i) { output[i] += input[i]; }
+            }
+            else { std::copy_n(input, n, output); }
+        };
+        const auto local = SlabClock::now();
+        src[rank].local_rows(dst[rank], [&](int a, int b, int n) { apply(from + a, to + b, n); });
+        copy_time += elapsed_since(local);
+
         // For phase p, i talks to p-i mod N. This involution visits each
-        // peer exactly once, including the self copy, also for odd N.
+        // peer exactly once even for odd N. Keep the reciprocal send order.
         const int size = static_cast<int>(src.size());
         for (int phase = 0; phase < size; ++phase)
         {
             const int other = phase >= rank ? phase - rank : size - (rank - phase);
+            if (other == rank) { continue; }
             const int out = src[rank].overlap(dst[other]).volume();
             const int in = dst[rank].overlap(src[other]).volume();
             if (!out && !in) { continue; }
+
             const auto pack = SlabClock::now();
-            src[rank].rows(dst[other], [&](int offset, int pos, int n) {
-                std::copy_n(from + offset, n, wire.data() + pos);
-            });
-            copy_time += elapsed_since(pack);
-            if (other != rank)
+            const int first = src[rank].contiguous_offset(dst[other]);
+            const double* outgoing = wire.data();
+            if (first >= 0) { outgoing = from + first; }
+            else if (out)
             {
-                const auto message = SlabClock::now();
-                const auto send = [&]() {
-                    if (out) { Parallel_Common::send_data(wire.data(), out, other, tag, comm); }
-                };
-                if (rank < other) { send(); }
-                if (in) { Parallel_Common::recv_data(receive.data(), in, other, tag, comm, MPI_STATUS_IGNORE); }
-                if (rank > other) { send(); }
-                message_time += elapsed_since(message);
+                src[rank].rows(dst[other], [&](int offset, int pos, int n) {
+                    std::copy_n(from + offset, n, wire.data() + pos);
+                });
             }
+            // Density is additive. It must never overwrite the existing FFT
+            // result even when the receive range happens to be contiguous.
+            const int target = reverse ? -1 : dst[rank].contiguous_offset(src[other]);
+            double* incoming = target >= 0 ? to + target : receive.data();
+            copy_time += elapsed_since(pack);
+
+            const auto message = SlabClock::now();
+            const auto send = [&]() {
+                if (out) { Parallel_Common::send_data(outgoing, out, other, tag, comm); }
+            };
+            if (rank < other) { send(); }
+            if (in) { Parallel_Common::recv_data(incoming, in, other, tag, comm, MPI_STATUS_IGNORE); }
+            if (rank > other) { send(); }
+            message_time += elapsed_since(message);
+
+            if (!in || target >= 0) { continue; }
             const auto unpack = SlabClock::now();
-            const double* buffer = other != rank ? receive.data() : wire.data();
             dst[rank].rows(src[other], [&](int offset, int pos, int n) {
-                if (reverse)
-                {
-                    for (int i = 0; i < n; ++i) { to[offset + i] += buffer[pos + i]; }
-                }
-                else { std::copy_n(buffer + pos, n, to + offset); }
+                apply(incoming + pos, to + offset, n);
             });
             copy_time += elapsed_since(unpack);
         }
@@ -164,10 +182,11 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     long long capacity = 0;
     for (int r = 0; r < pool.size(); ++r)
     {
+        if (r == rank) { continue; }
         const auto send = ex->fft_boxes[rank].overlap(ex->grid_boxes[r]).volume();
         const auto recv = ex->grid_boxes[rank].overlap(ex->fft_boxes[r]).volume();
         capacity = std::max(capacity, std::max(send, recv));
-        if (r != rank) { ex->count += static_cast<int>(send); }
+        ex->count += static_cast<int>(send);
     }
     ex->wire.resize(capacity);
     ex->receive.resize(capacity);

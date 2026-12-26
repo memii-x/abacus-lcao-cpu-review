@@ -26,6 +26,41 @@ struct GridBox
         return result;
     }
 
+    int offset(int x, int y, int z) const
+    {
+        return ((x - lo[0]) * length(1) + y - lo[1]) * length(2) + (z - lo[2]);
+    }
+
+    // Contiguity is local to one end of the message. A contiguous strip
+    // on the FFT owner can be strided on the integration owner.
+    int contiguous_offset(const GridBox& other) const
+    {
+        const GridBox common = overlap(other);
+        const long long count = common.volume();
+        if (!count) { return -1; }
+        const int begin = offset(common.lo[0], common.lo[1], common.lo[2]);
+        const int last = offset(common.hi[0] - 1, common.hi[1] - 1, common.hi[2] - 1);
+        return last - begin + 1 == count ? begin : -1;
+    }
+
+    // Local intersections never need a wire buffer. The two leading
+    // dimensions can have different strides on the two sides.
+    template <class Visit>
+    void local_rows(const GridBox& other, Visit visit) const
+    {
+        const GridBox common = overlap(other);
+        if (!common.volume()) { return; }
+        for (int x = common.lo[0]; x < common.hi[0]; ++x)
+        {
+            for (int y = common.lo[1]; y < common.hi[1]; ++y)
+            {
+                const int first = offset(x, y, common.lo[2]);
+                const int second = other.offset(x, y, common.lo[2]);
+                visit(first, second, common.length(2));
+            }
+        }
+    }
+
     // The same global intersection visits both layouts in wire order.
     template <class Visit>
     void rows(const GridBox& other, Visit visit) const
@@ -37,8 +72,8 @@ struct GridBox
         {
             for (int y = common.lo[1]; y < common.hi[1]; ++y)
             {
-                const int offset = ((x - lo[0]) * length(1) + y - lo[1]) * length(2) + (common.lo[2] - lo[2]);
-                visit(offset, wire, common.length(2));
+                const int first = offset(x, y, common.lo[2]);
+                visit(first, wire, common.length(2));
                 wire += common.length(2);
             }
         }
