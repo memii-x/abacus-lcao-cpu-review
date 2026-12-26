@@ -1,0 +1,84 @@
+#include "grid_cost.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace ModuleGint
+{
+GridSpans::GridSpans(int rows) : delta_(rows + 1, 0) {}
+
+void GridSpans::add(int width, int first, int past)
+{
+    // An image can have holes. Intersecting its first-to-last interval
+    // with another interval bounds the row range used by PhiOperator.
+    delta_[first] += width;
+    delta_[past] -= width;
+    const int rows = static_cast<int>(delta_.size()) - 1;
+    // Density uses a full SYMM for each image, even on partial tiles.
+    self_ += double(width) * width * (rows - (past - first));
+    ++images_;
+    width_ += width;
+}
+
+void GridSpans::finish(GridLoad& load)
+{
+    if (!images_) { return; }
+    const int rows = static_cast<int>(delta_.size()) - 1;
+    int live = 0;
+    for (auto& change : delta_)
+    {
+        live += change;
+        load.products += double(live) * live;
+        change = 0;
+    }
+    // The diagonal correction and the density dot and potential scale.
+    load.products += self_ + 2.0 * width_ * rows;
+    // Two triangular traversals. This second estimate covers the case
+    // where starting many small matrix products dominates the arithmetic.
+    load.calls += double(images_) * (images_ + 1.0);
+    images_ = 0;
+    width_ = 0;
+    self_ = 0;
+}
+
+void GridCost::add(const GridLoad& load, int ranks, int workers)
+{
+    products_ += load.products;
+    calls_ += load.calls;
+    arithmetic = std::max(arithmetic, load.products / workers);
+    busiest_ = std::max(busiest_, load.calls / workers);
+    dispatch = calls_ > 0 ? busiest_ * (products_ / calls_) : 0;
+
+    // The conversions exchange index lists and values in both directions.
+    // Count the largest local bank and mean replicated traffic separately:
+    // all-to-all makes extra copies on other ranks visible to a busy owner.
+    peak_elements = std::max(peak_elements, load.elements);
+    total_elements += load.elements;
+    const double slots = load.elements + load.indices * ranks * sizeof(int) / sizeof(double);
+    peak_matrix_ = std::max(peak_matrix_, slots);
+    total_matrix_ += slots;
+    // Conservative streaming estimate: a cache line of work per serialized
+    // gather/scatter, four passes per matrix (pack, transfer, unpack, add).
+    constexpr double line = 64.0 / sizeof(double);
+    matrix = 2.0 * 4.0 * line * (peak_matrix_ + total_matrix_ / ranks);
+
+    // Count actual two-way payload and local copy/clear operations. Charge
+    // a page per active peer for message startup. Native has none of these.
+    constexpr double startup = 4096.0 / sizeof(double);
+    const double traffic = load.copies + 2.0 * (load.wire + startup * load.peers);
+    exchange = std::max(exchange, traffic);
+    sent_received += load.wire;
+}
+
+double GridCost::difference(const GridCost& native) const
+{
+    // A cut must pay in both the long- and short-product limits. A draw,
+    // including roundoff at the scale of the scores, preserves ownership.
+    const double extra = (matrix - native.matrix) + (exchange - native.exchange);
+    const double cost = std::max(arithmetic - native.arithmetic, dispatch - native.dispatch) + extra;
+    const double scale = std::max(native.arithmetic, native.dispatch) + native.matrix + native.exchange;
+    if (!std::isfinite(cost) || !std::isfinite(scale)) { return std::numeric_limits<double>::infinity(); }
+    return std::abs(cost) <= 16 * std::numeric_limits<double>::epsilon() * scale ? 0.0 : cost;
+}
+} // namespace ModuleGint
