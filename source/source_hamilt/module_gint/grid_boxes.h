@@ -80,6 +80,95 @@ struct GridBox
     }
 };
 
+// A single endpoint of an FFT <-> integration exchange. Both ranks see
+// the same global support and use x/y/z wire order. Keep the rectangular
+// transfer unless skipping empty blocks pays for both lists of row offsets.
+class GridLink
+{
+  public:
+    GridLink(const GridBox& local, const GridBox& peer, const std::vector<int>& widths,
+             int ny, int nz, const int* scale)
+    {
+        const GridBox common = local.overlap(peer);
+        count_ = static_cast<int>(common.volume());
+        first_ = local.contiguous_offset(peer);
+        if (!count_) { return; }
+
+        const int bx = scale[0];
+        const int by = scale[1];
+        const int bz = scale[2];
+        const int begin = common.lo[2] / bz;
+        const int end = common.hi[2] / bz;
+        int hits = 0;
+        int spans = 0;
+        for (int x = common.lo[0]; x < common.hi[0]; x += bx)
+        {
+            for (int y = common.lo[1]; y < common.hi[1]; y += by)
+            {
+                const int base = ((x / bx) * ny + y / by) * nz;
+                for (int z = begin; z < end; ++z)
+                {
+                    if (widths[base + z])
+                    {
+                        ++hits;
+                        if (z == begin || !widths[base + z - 1]) { ++spans; }
+                    }
+                }
+            }
+        }
+        const int used = hits * bx * by * bz;
+        const int rows = spans * bx * by;
+        const std::size_t saved = (count_ - used) * sizeof(double);
+        if (saved <= 2 * sizeof(Row) * rows) { return; }
+
+        count_ = used;
+        first_ = -1;
+        rows_.reserve(rows);
+        for (int x = common.lo[0]; x < common.hi[0]; ++x)
+        {
+            for (int y = common.lo[1]; y < common.hi[1]; ++y)
+            {
+                const int base = ((x / bx) * ny + y / by) * nz;
+                int z = begin;
+                while (z < end)
+                {
+                    if (!widths[base + z]) { ++z; continue; }
+                    const int lo = z;
+                    while (z < end && widths[base + z]) { ++z; }
+                    const int offset = local.offset(x, y, lo * bz);
+                    rows_.push_back({offset, (z - lo) * bz});
+                }
+            }
+        }
+    }
+
+    int count() const { return count_; }
+    int direct() const { return first_; }
+
+    template <class Visit>
+    void rows(const GridBox& local, const GridBox& peer, Visit visit) const
+    {
+        if (!count_) { return; }
+        if (rows_.empty()) { local.rows(peer, visit); return; }
+        int wire = 0;
+        for (const auto& row : rows_)
+        {
+            visit(row.start, wire, row.length);
+            wire += row.length;
+        }
+    }
+
+  private:
+    struct Row
+    {
+        int start;
+        int length;
+    };
+    int count_;
+    int first_;
+    std::vector<Row> rows_;
+};
+
 // Local integration boxes. The FFT still owns its original z slabs.
 // A summed volume table makes each trial cut independent of the mesh volume.
 class GridCuts

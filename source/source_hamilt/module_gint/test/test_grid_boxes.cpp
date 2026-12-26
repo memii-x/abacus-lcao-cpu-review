@@ -172,6 +172,49 @@ TEST(GridBoxes, LocalAndWireOffsetsMatchForUnequalStrides)
     }
 }
 
+TEST(GridBoxes, SparseLinkUsesTheSameOrderAtBothEnds)
+{
+    const int scale[] = {2, 3, 2};
+    const GridBox fft = {{0, 0, 4}, {10, 12, 20}};
+    const GridBox grid = {{2, 3, 0}, {8, 9, 16}};
+    std::vector<int> widths(5 * 4 * 10, 0);
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        for (int i = 0; i < static_cast<int>(widths.size()); ++i)
+        {
+            if (mode == 1 && i % 5 == 2) { widths[i] = 1; }
+            if (mode == 2) { widths[i] = 64; }
+        }
+        const ModuleGint::GridLink send(fft, grid, widths, 4, 10, scale);
+        const ModuleGint::GridLink receive(grid, fft, widths, 4, 10, scale);
+        ASSERT_EQ(send.count(), receive.count());
+        std::vector<int> wire(send.count(), -1);
+        std::vector<int> mapped(grid.volume(), -1);
+        send.rows(fft, grid, [&](int start, int pos, int n) {
+            for (int i = 0; i < n; ++i) { wire.at(pos + i) = start + i; }
+        });
+        receive.rows(grid, fft, [&](int start, int pos, int n) {
+            for (int i = 0; i < n; ++i) { mapped.at(start + i) = wire.at(pos + i); }
+        });
+        int occupied = 0;
+        for (int x = 2; x < 8; ++x)
+        {
+            for (int y = 3; y < 9; ++y)
+            {
+                for (int z = 0; z < 16; ++z)
+                {
+                    const int block = (x / 2 * 4 + y / 3) * 10 + z / 2;
+                    const bool used = z >= 4 && widths[block] != 0;
+                    const int expected = used ? (x * 12 + y) * 16 + z - 4 : -1;
+                    EXPECT_EQ(expected, mapped.at((x - 2) * 96 + (y - 3) * 16 + z));
+                    occupied += used;
+                }
+            }
+        }
+        EXPECT_EQ(occupied, send.count());
+    }
+}
+
 TEST(GridBoxes, BoundaryPlaneHasOneOwnerPerColumn)
 {
     for (int ranks = 2; ranks <= 7; ++ranks)

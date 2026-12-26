@@ -55,6 +55,9 @@ struct DivideInfo::Exchange
     int rank = 0;
     int step = 0;
     std::size_t count = 0;
+    std::size_t omitted = 0;
+    std::vector<GridLink> fft_links;
+    std::vector<GridLink> grid_links;
     std::vector<std::vector<double>> channels;
     double* channel(int slot)
     {
@@ -101,23 +104,25 @@ struct DivideInfo::Exchange
         {
             const int other = phase >= rank ? phase - rank : size - (rank - phase);
             if (other == rank) { continue; }
-            const int out = src[rank].overlap(dst[other]).volume();
-            const int in = dst[rank].overlap(src[other]).volume();
+            const auto& sender = reverse ? grid_links[other] : fft_links[other];
+            const auto& receiver = reverse ? fft_links[other] : grid_links[other];
+            const int out = sender.count();
+            const int in = receiver.count();
             if (!out && !in) { continue; }
 
             const auto pack = SlabClock::now();
-            const int first = src[rank].contiguous_offset(dst[other]);
+            const int first = sender.direct();
             const double* outgoing = wire.data();
             if (first >= 0) { outgoing = from + first; }
             else if (out)
             {
-                src[rank].rows(dst[other], [&](int offset, int pos, int n) {
+                sender.rows(src[rank], dst[other], [&](int offset, int pos, int n) {
                     std::copy_n(from + offset, n, wire.data() + pos);
                 });
             }
             // Density is additive. It must never overwrite the existing FFT
             // result even when the receive range happens to be contiguous.
-            const int target = reverse ? -1 : dst[rank].contiguous_offset(src[other]);
+            const int target = reverse ? -1 : receiver.direct();
             double* incoming = target >= 0 ? to + target : receive.data();
             copy_time += elapsed_since(pack);
 
@@ -132,7 +137,7 @@ struct DivideInfo::Exchange
 
             if (!in || target >= 0) { continue; }
             const auto unpack = SlabClock::now();
-            dst[rank].rows(src[other], [&](int offset, int pos, int n) {
+            receiver.rows(dst[rank], src[other], [&](int offset, int pos, int n) {
                 apply(incoming + pos, to + offset, n);
             });
             copy_time += elapsed_since(unpack);
@@ -144,8 +149,9 @@ struct DivideInfo::Exchange
         if (!fields && !densities) { return; }
         // Non-root cout is suppressed by the host. Never synchronize on teardown.
         std::printf("CPU_GRID_EXCHANGE step=%d rank=%d fields=%d densities=%d bytes_each=%zu "
-                    "copy_s=%.9g message_s=%.9g\n",
-                    step, rank, fields, densities, sizeof(double) * count, copy_time, message_time);
+                    "copy_s=%.9g message_s=%.9g skipped_bytes=%zu\n",
+                    step, rank, fields, densities, sizeof(double) * count, copy_time, message_time,
+                    sizeof(double) * omitted);
     }
 };
 
@@ -181,14 +187,21 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     ex->step = step;
 
     ex->comm = pool.comm();
-    long long capacity = 0;
+    int capacity = 0;
+    const int ny = uc.get_nby();
+    const int nz = uc.get_nbz();
+    const GridBox empty = {};
     for (int r = 0; r < pool.size(); ++r)
     {
-        if (r == rank) { continue; }
-        const auto send = ex->fft_boxes[rank].overlap(ex->grid_boxes[r]).volume();
-        const auto recv = ex->grid_boxes[rank].overlap(ex->fft_boxes[r]).volume();
+        const auto& peer_grid = r == rank ? empty : ex->grid_boxes[r];
+        const auto& peer_fft = r == rank ? empty : ex->fft_boxes[r];
+        ex->fft_links.emplace_back(ex->fft_boxes[rank], peer_grid, widths, ny, nz, scale);
+        ex->grid_links.emplace_back(ex->grid_boxes[rank], peer_fft, widths, ny, nz, scale);
+        const int send = ex->fft_links.back().count();
+        const int recv = ex->grid_links.back().count();
         capacity = std::max(capacity, std::max(send, recv));
-        ex->count += static_cast<int>(send);
+        ex->count += send;
+        ex->omitted += ex->fft_boxes[rank].overlap(peer_grid).volume() - send;
     }
     ex->wire.resize(capacity);
     ex->receive.resize(capacity);
