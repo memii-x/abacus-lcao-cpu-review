@@ -2,7 +2,11 @@
 # Configure using the local toolchain. Pass additional CMake arguments after the build path.
 set -euo pipefail
 src=$(cd "$(dirname "$0")/../.." && pwd)
-build=${1:?usage: build.sh BUILD_DIR [CMAKE_OPTIONS...]}
+if [[ ${1:-} == --source ]]; then
+    src=${2:?missing ABACUS source directory}
+    shift 2
+fi
+build=${1:?usage: build.sh [--source DIR] BUILD_DIR [CMAKE_OPTIONS...]}
 shift
 cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_LCAO=ON -DENABLE_MPI=ON -DENABLE_OPENMP=ON -DENABLE_ELPA=OFF \

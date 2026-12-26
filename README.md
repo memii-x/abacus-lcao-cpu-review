@@ -4,7 +4,46 @@
 
 **先看格点**　[进入条件](source/source_esolver/esolver_ks_lcao.cpp) → [原子覆盖与重分区](source/source_hamilt/module_gint/gint_info.cpp) → [区域划分](source/source_hamilt/module_gint/grid_boxes.h) → [MPI 交换](source/source_hamilt/module_gint/divide_info.cpp) → [局部矩阵收缩](source/source_hamilt/module_gint/scalar_grid.cpp)。[适用范围、测试与计时](docs/developers_guide/cpu_scf.md)
 
-### 快速编译与验证
+### 复现 32 原子体相与二维材料的计时
+
+[体相硅](tools/cpu_scf/bench32/si32)与[单层硅烯](tools/cpu_scf/bench32/sheet32)使用相同的 Si 赝势和轨道，共 416 个基函数。硅烯有约 21.8 Å 的真空层。两例均使用 4 个 k 点、80 条能带、40 Ry 截断能和 10⁻⁸ 自洽阈值，计算力并保留默认电荷存档。这组算例用于比较实现的耗时，未做材料参数收敛研究。
+
+在装有 Git、C++ 编译器、CMake、Ninja、Open MPI、BLAS/LAPACK、ScaLAPACK、FFTW3、Libxc 和 Python 3 的 Linux 单节点上执行。请完整克隆以取得基线提交，输出目录须尚不存在。
+
+```bash
+git clone https://github.com/memii-x/abacus-lcao-cpu-review.git
+cd abacus-lcao-cpu-review
+BUILD_JOBS=4 bash tools/cpu_scf/bench32.sh ../cpu32
+cat ../cpu32/results/summary.md
+```
+
+[测试脚本](tools/cpu_scf/bench32.sh)用相同编译选项构建[原版](https://github.com/memii-x/abacus-lcao-cpu-review/tree/c10318040538abaecf4d299847485bfd079e79c5)和当前版本。每个算例跑 5 种模式，第二轮倒序，共 20 次。脚本检查迭代次数、总能、力、电荷存档和实际执行路径，在 `results/` 下保留逐次数据 `runs.csv`、输入、日志、计时摘要和校验信息。成功时打印 `PASS 20 SCF runs`。已有两个可执行文件时可[跳过编译](tools/cpu_scf/bench32/README.md)。
+
+**样本结果**　下表为两轮平均秒数，倍率取原版平均耗时除以全开平均耗时。格点列为局域势积分与密度重建之和，墙时从启动 MPI 到进程退出，包含初始化、全部自洽迭代、求力与写出。
+
+| 体系 | 原版格点 | 全开格点 | 格点加速 | 原版墙时 | 全开墙时 | 整体加速 |
+|---|---:|---:|---:|---:|---:|---:|
+| 体相硅 | 5.820 | 5.005 | 1.16× | 11.930 | 11.061 | 1.08× |
+| 单层硅烯 | 6.555 | 2.865 | 2.29× | 18.935 | 15.095 | 1.25× |
+
+**分项比较**　以下以同一可执行文件的 `off` 为参照。表中各格依次给出格点耗时、整次墙时及对应加速比。
+
+| 体系 | 模式 | 格点（秒） | 墙时（秒） | 格点加速 | 整体加速 |
+|---|---|---:|---:|---:|---:|
+| 体相硅 | `off` 关闭 | 5.805 | 11.786 | 1.00× | 1.00× |
+| 体相硅 | `boxes` 评估后保留原分区 | 5.965 | 12.070 | 0.97× | 0.98× |
+| 体相硅 | `local` 局部矩阵 | 5.040 | 11.241 | 1.15× | 1.05× |
+| 体相硅 | `on` 全开 | 5.005 | 11.061 | 1.16× | 1.07× |
+| 单层硅烯 | `off` 关闭 | 6.515 | 18.822 | 1.00× | 1.00× |
+| 单层硅烯 | `boxes` MPI 重分区 | 3.650 | 15.696 | 1.78× | 1.20× |
+| 单层硅烯 | `local` 局部矩阵 | 5.125 | 17.708 | 1.27× | 1.06× |
+| 单层硅烯 | `on` 全开 | 2.865 | 15.095 | 2.27× | 1.25× |
+
+体相硅原来的四个进程都有积分任务。硅烯有两个进程只分到真空，重分区后四个进程共同承担积分。计入势导入、密度回传等外层工作后，全开相对原版在两例分别加速 1.15× 和 2.24×。`local` 和 `boxes` 都优化了原子覆盖扫描，`on` 还请求其他 CPU 内核，不能把各项墙时收益直接相加。
+
+参考环境为 Ryzen 7 9850X3D、WSL、4 MPI × 2 OpenMP、`kpar=2`。两轮短测仅反映这组输入和硬件。详见[复现条件与校验](tools/cpu_scf/bench32/README.md)和[20 次逐次计时](tools/cpu_scf/bench32/measured.csv)。
+
+### 快速编译与小算例验证
 
 在具备 C++ 编译器、CMake、Ninja、MPI、BLAS/LAPACK、ScaLAPACK、FFTW3、Libxc 和 Python 3 的 Linux 环境，从仓库根目录执行。测试输入、赝势和轨道都来自本仓库。
 
