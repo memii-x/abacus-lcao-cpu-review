@@ -1,3 +1,5 @@
+#include <cstdio>
+#include "source_base/cpu_scf.h"
 #include "write_wfc_nao.h"
 
 #include "source_io/module_parameter/parameter.h"
@@ -53,9 +55,18 @@ void wfc_nao_write2file(const std::string& name,
             ofs << ekb(ik, i);
             ofs << wg(ik, i);
 
-            for (int j = 0; j < nlocal; j++)
+            // Binary complex coefficients are consecutive (real, imaginary) doubles.
+            if (ModuleBase::cpu_scf_mode("on") && nlocal > 0)
             {
-                ofs << ctot[i * nlocal + j];
+                ofs.write(ctot + static_cast<std::size_t>(i) * nlocal, nlocal);
+                if (i == 0) { std::printf("CPU_WFC band_write=1 bands=%d orbitals=%d\n", nbands, nlocal); }
+            }
+            else
+            {
+                for (int j = 0; j < nlocal; ++j)
+                {
+                    ofs << ctot[i * nlocal + j];
+                }
             }
         }
         ofs.close();
@@ -147,9 +158,18 @@ void wfc_nao_write2file_complex(const std::string& name,
             ofs << ekb(ik, i);
             ofs << wg(ik, i);
 
-            for (int j = 0; j < nlocal; j++)
+            // Binary complex coefficients are consecutive (real, imaginary) doubles.
+            if (ModuleBase::cpu_scf_mode("on") && nlocal > 0)
             {
-                ofs << ctot[i * nlocal + j].real() << ctot[i * nlocal + j].imag();
+                ofs.write(ctot + static_cast<std::size_t>(i) * nlocal, nlocal);
+                if (i == 0) { std::printf("CPU_WFC band_write=1 bands=%d orbitals=%d\n", nbands, nlocal); }
+            }
+            else
+            {
+                for (int j = 0; j < nlocal; ++j)
+                {
+                    ofs << ctot[i * nlocal + j].real() << ctot[i * nlocal + j].imag();
+                }
             }
         }
         ofs.close();
