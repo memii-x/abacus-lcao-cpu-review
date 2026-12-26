@@ -1,3 +1,4 @@
+#include "source_estate/module_charge/xc_grid_share.h"
 // First stage of the gradient-correction pipeline: build the real- and
 // reciprocal-space density buffers (rhotmp/rhogsum) and their gradients
 // (gdr) for every spin channel, including the non-collinear spin case.
@@ -25,7 +26,12 @@ void gradcorr_prepare_rho(
     const bool domag_z = params.domag_z;
 
     // doing FFT to get rho in G space: rhog1
-    rhopw->real2recip(chr->rho[0], chr->rhog[0]);
+    auto* grid = module_charge::XCGridScope::current();
+    const bool scalar = grid && nspin == 1 && !is_stress && !params.use_libxc && params.func_type == 2;
+    if (!scalar || !grid->consume(chr, rhopw, ucell))
+    {
+        rhopw->real2recip(chr->rho[0], chr->rhog[0]);
+    }
     if(nspin==2)
     {
         rhopw->real2recip(chr->rho[1], chr->rhog[1]);

@@ -1,3 +1,4 @@
+#include "source_estate/module_charge/xc_grid_share.h"
 #include "potential_new.h"
 
 #include "pot_ml_exx.h"
@@ -232,6 +233,8 @@ void Potential::cal_v_eff(const Charge* const chg, const UnitCell* const ucell, 
         }
     }
 
+    const bool gradient = XC_Functional::get_func_type() == 2;
+    module_charge::XCGridScope transforms(chg, ucell, nspin_current, gradient);
     // cal eff by every components
     for (size_t i = 0; i < this->components.size(); i++)
     {
