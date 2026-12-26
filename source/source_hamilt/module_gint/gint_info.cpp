@@ -286,7 +286,7 @@ void GintInfo::init_trace_lo_(const UnitCell& ucell, const int nspin)
     // same helper that cal_atoms_info() uses to fill PARAM.globalv.nlocal, so this
     // no longer duplicates that formula
     const int nlocal = unitcell::cal_nlocal(ucell.atoms, ucell.ntype, nspin);
-    this->trace_lo_ = std::vector<int>(nlocal, -1);
+    this->trace_lo_.assign(nlocal, -1);
     this->lgd_ = 0;
     int iat = 0;
     int iw_all = 0;

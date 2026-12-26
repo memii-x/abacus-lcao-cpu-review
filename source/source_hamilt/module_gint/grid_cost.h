@@ -47,7 +47,7 @@ struct GridCost
     double total_elements = 0;
     double sent_received = 0;
 
-    void add(const GridLoad& load, int ranks, int workers);
+    void add(const GridLoad& load, int ranks, int workers, bool spinor);
     double difference(const GridCost& native) const;
 
   private:

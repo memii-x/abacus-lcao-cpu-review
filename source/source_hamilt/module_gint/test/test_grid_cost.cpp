@@ -38,8 +38,8 @@ GridCost example(double busy, double busy_calls, double elements, double wire, i
     b.calls = 1000 - a.calls;
     b.elements = 100;
     GridCost result;
-    result.add(a, 2, workers);
-    result.add(b, 2, workers);
+    result.add(a, 2, workers, false);
+    result.add(b, 2, workers, false);
     return result;
 }
 
@@ -70,22 +70,37 @@ TEST(GridCost, MeetingTheFlopTargetDoesNotPayForReplicatedStorage)
     other.calls = 100;
     other.orbitals = 7000;
     GridCost native;
-    native.add(owner, 2, 2);
-    native.add(other, 2, 2);
+    native.add(owner, 2, 2, false);
+    native.add(other, 2, 2, false);
     GridLoad balanced;
     balanced.products = 500000;
     balanced.calls = 500;
     balanced.orbitals = 8000;
     balanced.copies = 500;
     GridCost small;
-    small.add(balanced, 2, 2);
-    small.add(balanced, 2, 2);
+    small.add(balanced, 2, 2, false);
+    small.add(balanced, 2, 2, false);
     EXPECT_LT(small.difference(native), 0);
     balanced.elements = 600;
     GridCost larger;
-    larger.add(balanced, 2, 2);
-    larger.add(balanced, 2, 2);
+    larger.add(balanced, 2, 2, false);
+    larger.add(balanced, 2, 2, false);
     EXPECT_GT(larger.difference(native), 0);
+}
+
+TEST(GridCost, SpinorUsesOneMapForFourFields)
+{
+    GridLoad owner;
+    owner.elements = 200;
+    owner.indices = 8;
+    GridCost spinor;
+    spinor.add(owner, 2, 1, true);
+    owner.elements *= 2;
+    owner.indices /= 4;
+    GridCost same_traffic;
+    same_traffic.add(owner, 2, 1, false);
+    EXPECT_DOUBLE_EQ(same_traffic.matrix, spinor.matrix);
+    EXPECT_DOUBLE_EQ(200, spinor.total_elements);
 }
 
 TEST(GridCost, AggregatePressureAtEqualPeakTraffic)
@@ -102,8 +117,8 @@ TEST(GridCost, AggregatePressureAtEqualPeakTraffic)
     GridCost many;
     for (int i = 0; i < 4; ++i)
     {
-        few.add(i < 2 ? remote : mostly_local, 4, 2);
-        many.add(remote, 4, 2);
+        few.add(i < 2 ? remote : mostly_local, 4, 2, false);
+        many.add(remote, 4, 2, false);
     }
     EXPECT_DOUBLE_EQ(few.exchange, many.exchange);
     EXPECT_GT(many.streaming, few.streaming);
@@ -114,7 +129,7 @@ TEST(GridCost, EmptyOwnersAndInvalidEstimates)
 {
     GridCost native;
     GridLoad empty;
-    native.add(empty, 3, 2);
+    native.add(empty, 3, 2, false);
     GridCost bad;
     bad.matrix = std::numeric_limits<double>::quiet_NaN();
     EXPECT_FALSE(bad.difference(native) < 0);
@@ -122,12 +137,12 @@ TEST(GridCost, EmptyOwnersAndInvalidEstimates)
     GridLoad data;
     data.products = 6000;
     data.calls = 60;
-    native.add(data, 3, 2);
-    native.add(empty, 3, 2);
+    native.add(data, 3, 2, false);
+    native.add(empty, 3, 2, false);
     GridCost spread;
     data.products /= 3;
     data.calls /= 3;
-    for (int r = 0; r < 3; ++r) { spread.add(data, 3, 2); }
+    for (int r = 0; r < 3; ++r) { spread.add(data, 3, 2, false); }
     EXPECT_LT(spread.difference(native), 0);
 }
 } // namespace

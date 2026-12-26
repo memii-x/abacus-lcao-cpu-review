@@ -228,6 +228,8 @@ class GridCuts
     // Split work in proportion to the number of owners on either side.
     bool plan(int ranks, std::vector<GridBox>& fft, std::vector<GridBox>& grid) const
     {
+        fft.clear();
+        grid.clear();
         const int nz = domain_.hi[2];
         if (ranks < 2 || nz < ranks) { return false; }
         fft.assign(ranks, domain_);
@@ -287,6 +289,8 @@ class GridCuts
     bool split_boundary(const std::vector<GridBox>& fft, std::vector<GridBox>& grid,
                         std::vector<int>& ends) const
     {
+        grid.clear();
+        ends.clear();
         const int ranks = static_cast<int>(fft.size());
         const int nx = domain_.hi[0];
         const int nz = domain_.hi[2];

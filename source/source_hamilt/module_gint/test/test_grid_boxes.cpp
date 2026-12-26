@@ -313,6 +313,12 @@ TEST(GridBoxes, WholeBoundaryAndRectanglesShareOneCandidate)
     EXPECT_EQ(3, rect.boxes[0].hi[2]);
     EXPECT_TRUE(columns.boxes.empty());
     EXPECT_TRUE(columns.columns.empty());
+    // Reusing scratch for an ineligible rank count must not expose stale slabs.
+    GridCuts(nx, ny, nz, dense).propose(nz + 1, fft, rect, columns);
+    EXPECT_TRUE(fft.empty());
+    EXPECT_TRUE(rect.boxes.empty());
+    EXPECT_TRUE(columns.boxes.empty());
+    EXPECT_TRUE(columns.columns.empty());
     GridCuts(nx, ny, nz, std::vector<int>(nx * ny * nz, 0)).propose(3, fft, rect, columns);
     EXPECT_TRUE(rect.boxes.empty());
     EXPECT_TRUE(columns.columns.empty());

@@ -43,7 +43,7 @@ void GridSpans::finish(GridLoad& load)
     self_ = 0;
 }
 
-void GridCost::add(const GridLoad& load, int ranks, int workers)
+void GridCost::add(const GridLoad& load, int ranks, int workers, bool spinor)
 {
     products_ += load.products;
     calls_ += load.calls;
@@ -56,7 +56,10 @@ void GridCost::add(const GridLoad& load, int ranks, int workers)
     // all-to-all makes extra copies on other ranks visible to a busy owner.
     peak_elements = std::max(peak_elements, load.elements);
     total_elements += load.elements;
-    const double slots = load.elements + load.indices * ranks * sizeof(int) / sizeof(double);
+    // Compare per real field. A spinor block transfers four complex values
+    // for four real fields in one call, with just one atom-pair map.
+    const double index_slots = load.indices * ranks * sizeof(int) / sizeof(double);
+    const double slots = spinor ? 2.0 * load.elements + 0.25 * index_slots : load.elements + index_slots;
     peak_matrix_ = std::max(peak_matrix_, slots);
     total_matrix_ += slots;
     // Conservative streaming estimate: a cache line of work per serialized

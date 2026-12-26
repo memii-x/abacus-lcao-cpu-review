@@ -75,13 +75,22 @@ void count_products(const Blocks& blocks, const BigGridInfo& mesh, GridLoad& loa
 // including both signs of periodic images and partially replicated atoms.
 void count_matrix(const std::vector<int>& ijr, const UnitCell& cell, GridLoad& load)
 {
-    load.indices = ijr.size();
+    // HTransSerial::cal_ap_indexes groups the j/R records under each
+    // nonempty row. Its message is not the flat GintInfo list.
+    std::vector<bool> rows(cell.nat, false);
+    load.indices = 1;
     std::size_t p = 1;
     for (int pair = 0; pair < ijr.at(0); ++pair)
     {
         const int i = ijr.at(p++);
         const int j = ijr.at(p++);
         const int images = ijr.at(p++);
+        if (!rows.at(i))
+        {
+            load.indices += 2;
+            rows[i] = true;
+        }
+        load.indices += 2 + 3.0 * images;
         const int left = cell.atoms[cell.iat2it[i]].nw;
         const int right = cell.atoms[cell.iat2it[j]].nw;
         load.elements += double(left) * right * images;
@@ -105,6 +114,7 @@ struct Proposals
     std::vector<GridBox> fft;
     GridPartition rectangle;
     GridPartition columns;
+    static constexpr int stride = 9;
     std::vector<double> counters;
 
     bool prepare(const Parallel::ParaWorld& pool, const UnitCellInfo& cell,
@@ -115,9 +125,9 @@ struct Proposals
         int available[2] = {};
         try
         {
-            counters.resize(9 * std::size_t(ranks));
             if (pool.rank() == 0)
             {
+                counters.resize(stride * std::size_t(ranks));
                 const GridCuts cuts(cell.get_nbx(), cell.get_nby(), cell.get_nbz(), widths);
                 cuts.propose(ranks, fft, rectangle, columns);
                 available[0] = !rectangle.boxes.empty();
@@ -149,24 +159,23 @@ struct Proposals
         return true;
     }
 
-    GridCost evaluate(int rank, const GridLoad& local, int active)
+    GridCost evaluate(const Parallel::ParaWorld& pool, const GridLoad& local, int active, bool spinor)
     {
         int workers = 1;
 #ifdef _OPENMP
         workers = std::max(1, std::min(active, omp_get_max_threads()));
 #endif
-        // Each rank writes its own nine slots. No floating-point sums
-        // depend on the MPI reduction tree or on the order of traversal.
+        // Gather once in rank order. Only the root scores candidates
+        // and publishes the decision, even on heterogeneous nodes.
         const double values[] = {local.products, local.calls, local.elements, local.indices,
                                  local.copies, local.wire, local.peers, local.orbitals, double(workers)};
-        std::fill(counters.begin(), counters.end(), 0.0);
-        std::copy_n(values, 9, counters.data() + 9 * rank);
-        Parallel_Reduce::reduce_all(counters.data(), static_cast<int>(counters.size()));
+        static_assert(sizeof(values) / sizeof(double) == stride, "grid load field count");
+        MPI_Gather(values, stride, MPI_DOUBLE, counters.data(), stride, MPI_DOUBLE, 0, pool.comm());
         GridCost cost;
-        const int ranks = static_cast<int>(counters.size() / 9);
-        for (int r = 0; r < ranks; ++r)
+        if (pool.rank() != 0) { return cost; }
+        for (int r = 0; r < pool.size(); ++r)
         {
-            const double* p = counters.data() + r * 9;
+            const double* p = counters.data() + r * stride;
             GridLoad load;
             load.products = p[0];
             load.calls = p[1];
@@ -176,7 +185,7 @@ struct Proposals
             load.wire = p[5];
             load.peers = p[6];
             load.orbitals = p[7];
-            cost.add(load, ranks, static_cast<int>(p[8]));
+            cost.add(load, pool.size(), static_cast<int>(p[8]), spinor);
         }
         return cost;
     }
@@ -248,7 +257,7 @@ void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int ste
     double difference = 0;
     if (ready && alternatives)
     {
-        const GridCost native = plans.evaluate(rank, baseline, old.hits);
+        const GridCost native = plans.evaluate(pool, baseline, old.hits, nspin_ == 4);
         if (rank == 0) { report_cost(step, choice, native, difference); }
         for (const auto* proposal : {&plans.rectangle, &plans.columns})
         {
@@ -297,7 +306,7 @@ void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int ste
                 if (rank == 0) { std::printf("CPU_GRID skip=%s reason=preparation\n", name); }
                 continue;
             }
-            const GridCost candidate = plans.evaluate(rank, load, active);
+            const GridCost candidate = plans.evaluate(pool, load, active, nspin_ == 4);
             const double delta = candidate.difference(native);
             bool take = delta < difference;
             if (rank == 0) { report_cost(step, name, candidate, delta); }
