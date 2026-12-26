@@ -508,9 +508,8 @@ void unkOverlap_lcao::prepare_midmatrix_pblas(const UnitCell& ucell,
                                               const Parallel_Orbitals& pv,
                                               const K_Vectors& kv)
 {
-    assert(pv.nloc>0);
- 
-    midmatrix = new std::complex<double>[pv.nloc];
+    // Collective clients must pass a valid address even on an empty slice.
+    midmatrix = new std::complex<double>[pv.nloc ? pv.nloc : 1];
     ModuleBase::GlobalFunc::ZEROS(midmatrix, pv.nloc);
     for (int iw_row = 0; iw_row < PARAM.globalv.nlocal; iw_row++) // global
     {
@@ -548,8 +547,8 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     const std::complex<double> minus = std::complex<double>(-1.0, 0.0);
     std::complex<double> det = std::complex<double>(1.0, 0.0);
     std::complex<double>* midmatrix = nullptr;
-    std::complex<double>* C_matrix = new std::complex<double>[para_orb.nloc];
-    std::complex<double>* out_matrix = new std::complex<double>[para_orb.nloc];
+    std::complex<double>* C_matrix = new std::complex<double>[para_orb.nloc ? para_orb.nloc : 1];
+    std::complex<double>* out_matrix = new std::complex<double>[para_orb.nloc ? para_orb.nloc : 1];
     ModuleBase::GlobalFunc::ZEROS(C_matrix, para_orb.nloc);
     ModuleBase::GlobalFunc::ZEROS(out_matrix, para_orb.nloc);
 
@@ -562,13 +561,17 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     std::complex<double> alpha = {1.0, 0.0}, beta = {0.0, 0.0};
     int one = 1;
 #ifdef __MPI
+    std::complex<double> empty{};
+    const auto column = [&](int k) {
+        return para_orb.nloc_wfc ? &psi_in[0](k, 0, 0) : &empty;
+    };
     ScalapackConnector::gemm(transa,
             transb,
             occBands,
             nlocal,
             nlocal,
             alpha,
-            &psi_in[0](ik_L, 0, 0),
+            column(ik_L),
             one,
             one,
             para_orb.desc,
@@ -592,7 +595,7 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             one,
             one,
             para_orb.desc,
-            &psi_in[0](ik_R, 0, 0),
+            column(ik_R),
             one,
             one,
             para_orb.desc,
@@ -602,11 +605,10 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             one,
             para_orb.desc);
 
-    assert(para_orb.nrow>0);
-
-    int* ipiv = new int[para_orb.nrow];
+    // PZGETRF uses LOCr(M) + MB entries, independent of the local column count.
+    std::vector<int> ipiv(static_cast<std::size_t>(para_orb.nrow) + para_orb.desc[4]);
     int info = 0;
-    ScalapackConnector::getrf(occBands, occBands, out_matrix, one, one, para_orb.desc, ipiv, &info);
+    ScalapackConnector::getrf(occBands, occBands, out_matrix, one, one, para_orb.desc, ipiv.data(), &info);
 
     for (int i = 0; i < occBands; i++) // global
     {
@@ -625,7 +627,6 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             }
         }
     }
-    delete[] ipiv;
 #endif
     delete[] midmatrix;
     delete[] C_matrix;
