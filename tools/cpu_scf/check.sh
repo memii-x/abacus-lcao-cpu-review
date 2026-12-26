@@ -15,3 +15,5 @@ run "$exe" local local
 run "$exe" boxes boxes
 run "$exe" on on
 python3 "$src/tools/cpu_scf/compare.py" "$work"
+bash "$src/tools/cpu_scf/extra.sh" "$work" "$exe" "${3:-$exe}"
+python3 -B "$src/tools/cpu_scf/extended.py" "$work"

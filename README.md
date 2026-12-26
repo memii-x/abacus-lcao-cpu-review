@@ -1,3 +1,24 @@
+# 普通 LCAO 自洽计算的 CPU 格点积分优化
+
+这里提供基于 ABACUS develop `ebc799131` 的完整可编译工程。保留上游源树、测试数据和用户入口，省略 GitHub Actions 工作流。新增的 CPU 优化可以直接用普通 `calculation scf` 触发。未加入私有 TD 传播、虚时、预测或专用 k 点调度代码。
+
+**先看格点**　[进入条件](source/source_esolver/esolver_ks_lcao.cpp) → [原子覆盖与重分区](source/source_hamilt/module_gint/gint_info.cpp) → [区域划分](source/source_hamilt/module_gint/grid_boxes.h) → [MPI 交换](source/source_hamilt/module_gint/divide_info.cpp) → [局部矩阵收缩](source/source_hamilt/module_gint/scalar_grid.cpp)。[适用范围、测试与计时](docs/developers_guide/cpu_scf.md)
+
+### 快速编译与验证
+
+在具备 C++ 编译器、CMake、Ninja、MPI、BLAS/LAPACK、ScaLAPACK、FFTW3、Libxc 和 Python 3 的 Linux 环境，从仓库根目录执行。测试需要同一节点上 4 个 MPI 进程，每进程 2 个 OpenMP 线程。所有输入和赝势、轨道都来自本仓库。
+
+```bash
+BUILD_JOBS=4 bash tools/cpu_scf/build.sh ../build-cpu
+OMP_NUM_THREADS=2 bash tools/cpu_scf/check.sh ../build-cpu/abacus_basic_para ../check-cpu
+```
+
+测试使用空的新目录，成功时输出 `PASS` 和 `PASS extended checks`。若有原版可执行文件，将它的路径作为 `check.sh` 第三个参数，即可加跑独立基线。Libxc 不在默认搜索路径时，给编译命令追加 `-DLibxc_DIR=/path/to/Libxc`。
+
+日常入口和 INPUT 不变。请在启动 MPI 前统一设置环境变量。默认关闭，`ABACUS_CPU_SCF=local` 测局部轨道缓存，`boxes` 测积分重分区，`on` 同时请求两者和附加 CPU 内核。按日志核对实际触发。小样本验证数值与执行路径，不能由此保证整体加速。
+
+---
+
 <p align="center">
     <img src="docs/abacus-logo.svg">
 </p>
