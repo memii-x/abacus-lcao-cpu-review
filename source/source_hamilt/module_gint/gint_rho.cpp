@@ -1,3 +1,5 @@
+#include "scalar_grid.h"
+#include <cstdio>
 #include "source_base/global_function.h"
 #include "gint_rho.h"
 #include "gint_common.h"
@@ -5,6 +7,27 @@
 
 namespace ModuleGint
 {
+
+namespace
+{
+bool planned(GintInfo&, const std::vector<HContainer<float>>&, const std::vector<double*>&) { return false; }
+
+bool planned(GintInfo& info, const std::vector<HContainer<double>>& dm, const std::vector<double*>& rho)
+{
+    // The host conversion has already extracted the real spin components.
+    // Use the same basis offsets for every channel, irrespective of SOC.
+    for (const auto& part : dm)
+    {
+        if (part.is_gamma_only() || part.get_ijr_info() != info.get_ijr_info()) { return false; }
+    }
+    if (dm.empty()) { return false; }
+    const auto* plan = info.scalar_grid(dm.front());
+    if (!plan) { return false; }
+    const bool used = plan->density(dm, rho);
+    std::printf("CPU_GRID_CALL density=%s channels=%zu\n", used ? "panels" : "streaming", dm.size());
+    return used;
+}
+}
 
 void Gint_rho::cal_gint()
 {
@@ -34,6 +57,7 @@ void Gint_rho::cal_gint_impl_()
         rho_data[is] = rho_[is];
     }
     dm_2d_to_gint(*gint_info_, dm_vec_, dm_gint_vec);
+    if (is_dm_symm_ && planned(*gint_info_, dm_gint_vec, rho_data)) { return; }
     cal_rho_(dm_gint_vec, rho_data);
 }
 

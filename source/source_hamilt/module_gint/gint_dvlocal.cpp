@@ -24,6 +24,14 @@ void Gint_dvlocal::init_hr_gint_()
 
 void Gint_dvlocal::cal_hr_gint_()
 {
+    // Both the sparse output interface and the dH operator call this kernel.
+    const double* field = vr_eff_;
+#ifdef __MPI
+    if (const auto* layout = gint_info_->paired_grid())
+    {
+        field = layout->import_field(field, 0);
+    }
+#endif
 #pragma omp parallel
     {
         PhiOperator phi_op;
@@ -48,7 +56,7 @@ void Gint_dvlocal::cal_hr_gint_()
             dphi_y.resize(phi_len);
             dphi_z.resize(phi_len);
             phi_op.set_phi_dphi(phi.data(), dphi_x.data(), dphi_y.data(), dphi_z.data());
-            phi_op.phi_mul_vldr3(vr_eff_, dr3_, phi.data(), phi_vldr3.data());
+            phi_op.phi_mul_vldr3(field, dr3_, phi.data(), phi_vldr3.data());
             const PhiOperator::TriPart tri
                 = full_triangle_ ? PhiOperator::TriPart::Full : PhiOperator::TriPart::Upper;
             phi_op.phi_mul_phi(phi_vldr3.data(), dphi_x.data(), pvdpRx, tri);

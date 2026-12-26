@@ -1,3 +1,4 @@
+#include "source_base/cpu_scf.h"
 #include "source_base/global_function.h"
 #include "gint_fvl.h"
 #include "gint_common.h"
@@ -27,6 +28,12 @@ void Gint_fvl::init_dm_gint_()
 
 void Gint_fvl::cal_fvl_svl_()
 {
+    const bool shells = ModuleBase::cpu_scf_mode("on");
+    const bool fuse = shells && isforce_ && isstress_;
+    if (shells && gint_info_->get_bgrids_num() > 0)
+    {
+        std::printf("CPU_GRID_FORCE shells=1 fused=%d\n", int(fuse));
+    }
 #pragma omp parallel
     {
         PhiOperator phi_op;
@@ -69,6 +76,12 @@ void Gint_fvl::cal_fvl_svl_()
             {
                 phi_op.phi_mul_vldr3(vr_eff_[is], dr3_, phi.data(), phi_vldr3.data());
                 phi_op.phi_mul_dm(phi_vldr3.data(), dm_gint_vec_[is], false, phi_vldr3_dm.data());
+                if (fuse)
+                {
+                    phi_op.force_and_stress(phi_vldr3_dm.data(), dphi_x.data(), dphi_y.data(), dphi_z.data(),
+                                            *fvl_thread, *svl_thread);
+                    continue;
+                }
                 if(isforce_)
                 {
                     phi_op.phi_dot_dphi(phi_vldr3_dm.data(), dphi_x.data(), dphi_y.data(), dphi_z.data(), fvl_thread);

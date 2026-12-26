@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "gint_interface.h"
 #include "source_base/timer.h"
 #include "gint_vl.h"
@@ -25,6 +26,37 @@
 namespace ModuleGint
 {
 
+#ifdef __MPI
+namespace
+{
+// Only the increment on this integration grid travels back. The caller
+// may already have contributions on its FFT grid.
+struct GridIncrement
+{
+    GridIncrement(const DivideInfo& layout, int first, int count)
+        : owner(layout), offset(first), views(count)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            views[i] = owner.begin_density(offset + i);
+        }
+    }
+
+    void add_to(double** fft) const
+    {
+        for (int i = 0; i < static_cast<int>(views.size()); ++i)
+        {
+            owner.export_density(fft[i], offset + i);
+        }
+    }
+
+    const DivideInfo& owner;
+    int offset;
+    std::vector<double*> views;
+};
+}
+#endif
+
 void cal_gint_vl(
     const double* vr_eff,
     HContainer<double>* hR)
@@ -37,6 +69,10 @@ void cal_gint_vl(
     } else
 #endif
     {
+#ifdef __MPI
+        const auto* layout = Gint::get_gint_info().paired_grid();
+        if (layout) { vr_eff = layout->import_field(vr_eff, 0); }
+#endif
         Gint_vl gint_vl(vr_eff, hR);
         gint_vl.cal_gint();
     }
@@ -55,6 +91,12 @@ void cal_gint_vl(
     } else
     #endif
     {
+#ifdef __MPI
+        if (const auto* layout = Gint::get_gint_info().paired_grid())
+        {
+            vr_eff = layout->import_fields(vr_eff, 0);
+        }
+#endif
         Gint_vl_nspin4 gint_vl_nspin4(vr_eff, hR);
         gint_vl_nspin4.cal_gint();
     }
@@ -73,6 +115,13 @@ void cal_gint_vl_metagga(
     } else
 #endif
     {
+#ifdef __MPI
+        if (const auto* layout = Gint::get_gint_info().paired_grid())
+        {
+            vr_eff = layout->import_field(vr_eff, 0);
+            vfork = layout->import_field(vfork, 1);
+        }
+#endif
         Gint_vl_metagga gint_vl_metagga(vr_eff, vfork, hR);
         gint_vl_metagga.cal_gint();
     }
@@ -92,6 +141,13 @@ void cal_gint_vl_metagga(
     } else
 #endif
     {
+#ifdef __MPI
+        if (const auto* layout = Gint::get_gint_info().paired_grid())
+        {
+            vr_eff = layout->import_fields(vr_eff, 0);
+            vofk = layout->import_fields(vofk, vr_eff.size());
+        }
+#endif
         Gint_vl_metagga_nspin4 gint_vl_metagga_nspin4(vr_eff, vofk, hR);
         gint_vl_metagga_nspin4.cal_gint();
     }
@@ -111,6 +167,17 @@ void cal_gint_rho(
     } else
 #endif
     {
+#ifdef __MPI
+        const auto* layout = Gint::get_gint_info().paired_grid();
+        if (layout)
+        {
+            GridIncrement increment(*layout, 0, nspin);
+            Gint_rho local(dm_vec, nspin, increment.views.data(), is_dm_symm);
+            local.cal_gint();
+            increment.add_to(rho);
+            return;
+        }
+#endif
         Gint_rho gint_rho(dm_vec, nspin, rho, is_dm_symm);
         gint_rho.cal_gint();
     }
@@ -124,6 +191,20 @@ void cal_gint_drho(
     double** drho_z)
 {
     // CPU/fp64 only: set_phi_dphi provides double-precision gradients (no GPU/fp32 path).
+#ifdef __MPI
+    if (const auto* layout = Gint::get_gint_info().paired_grid())
+    {
+        GridIncrement x(*layout, 0, nspin);
+        GridIncrement y(*layout, nspin, nspin);
+        GridIncrement z(*layout, 2 * nspin, nspin);
+        Gint_drho local(dm_vec, nspin, x.views.data(), y.views.data(), z.views.data());
+        local.cal_gint();
+        x.add_to(drho_x);
+        y.add_to(drho_y);
+        z.add_to(drho_z);
+        return;
+    }
+#endif
     Gint_drho gint_drho(dm_vec, nspin, drho_x, drho_y, drho_z);
     gint_drho.cal_gint();
 }
@@ -141,6 +222,16 @@ void cal_gint_tau(
     } else
     #endif
     {
+#ifdef __MPI
+        if (const auto* layout = Gint::get_gint_info().paired_grid())
+        {
+            GridIncrement increment(*layout, 0, nspin);
+            Gint_tau local(dm_vec, nspin, increment.views.data());
+            local.cal_gint();
+            increment.add_to(tau);
+            return;
+        }
+#endif
         Gint_tau gint_tau(dm_vec, nspin, tau);
         gint_tau.cal_gint();
     }
@@ -163,6 +254,17 @@ void cal_gint_fvl(
     } else
 #endif
     {
+#ifdef __MPI
+        const auto* layout = Gint::get_gint_info().paired_grid();
+        if (layout)
+        {
+            const auto local = layout->import_fields(vr_eff, 0);
+            Gint_fvl mapped(nspin, local, dm_vec, isforce, isstress, fvl, svl);
+            mapped.cal_gint();
+            std::printf("CPU_GRID_FORCE mapped=1\n");
+            return;
+        }
+#endif
         Gint_fvl gint_fvl(nspin, vr_eff, dm_vec, isforce, isstress, fvl, svl);
         gint_fvl.cal_gint();
     }
@@ -186,6 +288,17 @@ void cal_gint_fvl_meta(
     } else
 #endif
     {
+#ifdef __MPI
+        if (const auto* layout = Gint::get_gint_info().paired_grid())
+        {
+            const auto fields = layout->import_fields(vr_eff, 0);
+            const auto kinetic = layout->import_fields(vofk, nspin);
+            Gint_fvl_meta mapped(nspin, fields, kinetic, dm_vec, isforce, isstress, fvl, svl);
+            mapped.cal_gint();
+            std::printf("CPU_GRID_FORCE mapped=1 meta=1\n");
+            return;
+        }
+#endif
         Gint_fvl_meta gint_fvl_meta(nspin, vr_eff, vofk, dm_vec, isforce, isstress, fvl, svl);
         gint_fvl_meta.cal_gint();
     }
