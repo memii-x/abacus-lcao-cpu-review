@@ -65,9 +65,14 @@ GintInfo::GintInfo(
     // initialize trace_lo_ and lgd_
     init_trace_lo_(ucell, nspin_);
 
-    // initialize the ijr_info
-    // this step needs to be done after init_atoms_, because it requires the information of is_atom_on_bgrid
-    init_ijr_info_(ucell, gd);
+    // The grid-local matrix depends on the image list built by init_atoms_.
+    long long skipped = -1;
+    ijr_info_ = build_ijr_info_(ucell, gd, skipped);
+    if (skipped >= 0)
+    {
+        std::printf("CPU_GRID_SUPPORT skipped_elements=%lld blocks=%d\n", skipped, get_bgrids_num());
+    }
+    ModuleBase::Memory::record("GintInfo::ijr_info_", sizeof(int) * ijr_info_.size(), true);
 
     #ifdef __CUDA
     if(use_gpu_)
@@ -84,135 +89,6 @@ GintInfo::GintInfo(
 const DivideInfo* GintInfo::paired_grid() const
 {
     return divide_info_ && divide_info_->get_is_redivided() ? divide_info_.get() : nullptr;
-}
-
-void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int step)
-{
-    const int ranks = pool.size();
-    if (ranks < 2 || unitcell_info_->get_nbz() < ranks)
-    {
-        std::printf("CPU_GRID balance=off reason=rank_or_slab_count rank=%d\n", pool.rank());
-        return;
-    }
-    const auto original = localcell_info_;
-    const int rank = pool.rank();
-    const int nz = unitcell_info_->get_nbz();
-    const int bz = biggrid_info_->get_nmz();
-    const int count = unitcell_info_->get_bgrids_num();
-    const int expected = rank * (nz / ranks) + std::min(rank, nz % ranks);
-    const int length = nz / ranks + (rank < nz % ranks);
-    int eligible = original->get_startidx_bx() == 0 && original->get_startidx_by() == 0
-        && original->get_nbx() == unitcell_info_->get_nbx() && original->get_nby() == unitcell_info_->get_nby()
-        && original->get_startidx_bz() == expected && original->get_nbz() == length
-        && nz * bz == unitcell_info_->get_nmz() && count > 0 && count < std::numeric_limits<int>::max();
-    Parallel_Reduce::reduce_min(eligible);
-    if (!eligible)
-    {
-        std::printf("CPU_GRID balance=off reason=layout rank=%d\n", rank);
-        return;
-    }
-
-    // The original FFT boxes are disjoint. A positive entry is an actual
-    // BigGrid hit, including periodic images, even on a zero-width atom.
-    const auto measure = [&](std::vector<int>& widths, long long& images, double& cost) {
-        int hits = 0;
-        for (int i = 0; i < get_bgrids_num(); ++i)
-        {
-            const auto& grid = biggrids_[i];
-            if (grid->get_atoms().empty()) { continue; }
-            ++hits;
-            const int global = localcell_info_->get_bgrid_global_idx_1D(i);
-            images += grid->get_atoms_num();
-            const int width = grid->get_phi_len();
-            widths[global] = std::max(1, width);
-            cost += double(width) * width;
-        }
-        return hits;
-    };
-    std::vector<int> before(count, 0);
-    long long old_images = 0;
-    double old_work = 0.0;
-    const int old_hits = measure(before, old_images, old_work);
-    Parallel_Reduce::reduce_all(before.data(), count);
-
-    auto next = std::make_shared<DivideInfo>(*divide_info_);
-    std::vector<std::shared_ptr<BigGrid>> previous;
-    std::vector<bool> old_atoms = is_atom_in_proc_;
-    bool changed = false;
-    int failed = 0;
-    try
-    {
-        changed = next->balance_boxes(pool, before, step);
-        if (changed)
-        {
-            // Use a single active BigGrid layout. Existing image maps live in
-            // this geometry and their map nodes retain stable addresses.
-            previous.swap(biggrids_);
-            localcell_info_ = next->get_localcell_info();
-            BigGrid::init_localcell_info(localcell_info_);
-            const int blocks = localcell_info_->get_bgrids_num();
-            biggrids_.reserve(blocks);
-            for (int i = 0; i < blocks; ++i) { biggrids_.push_back(std::make_shared<BigGrid>(i)); }
-            is_atom_in_proc_.assign(ucell_->nat, false);
-            init_atoms_(ucell_->ntype, ucell_->atoms, nullptr);
-        }
-    }
-    catch (const std::exception&) { failed = 1; }
-
-    // No rank may publish new owners before the whole mesh agrees.
-    // An unchanged partition needs neither a new support scan nor
-    // a second mesh-sized reduction.
-    int status[2] = {failed, int(changed)};
-    Parallel_Reduce::reduce_all(status, 2);
-    const bool all_changed = status[1] == ranks;
-    bool mismatch = status[0] || (status[1] && !all_changed);
-    int new_hits = old_hits;
-    long long new_images = old_images;
-    double new_work = old_work;
-    if (!mismatch && all_changed)
-    {
-        std::vector<int> after(count, 0);
-        new_images = 0;
-        new_work = 0.0;
-        new_hits = measure(after, new_images, new_work);
-        Parallel_Reduce::reduce_all(after.data(), count);
-        mismatch = before != after;
-    }
-    if (mismatch || !all_changed)
-    {
-        if (changed)
-        {
-            localcell_info_ = original;
-            BigGrid::init_localcell_info(original);
-            previous.swap(biggrids_);
-            is_atom_in_proc_.swap(old_atoms);
-        }
-        new_hits = old_hits;
-        new_images = old_images;
-        new_work = old_work;
-        changed = false;
-        std::printf("CPU_GRID balance=off rank=%d reason=%s\n", rank, mismatch ? "support" : "insufficient_gain");
-    }
-    if (changed)
-    {
-        divide_info_ = next;
-        const long long trace_bytes = sizeof(int) * trace_lo_.size();
-        const long long map_bytes = sizeof(int) * ijr_info_.size();
-        ModuleBase::Memory::record("GintInfo::trace_lo_", -trace_bytes, true);
-        ModuleBase::Memory::record("GintInfo::ijr_info_", -map_bytes, true);
-        init_trace_lo_(*ucell_, nspin_);
-        init_ijr_info_(*ucell_, gd);
-    }
-    const int begin = localcell_info_->get_startidx_bz() * bz;
-    const int end = begin + localcell_info_->get_nbz() * bz;
-
-    std::printf("CPU_GRID_BOX step=%d rank=%d active=%d fft_begin=%d fft_end=%d grid_begin=%d grid_end=%d "
-                "old_hits=%d new_hits=%d failed=%d old_images=%lld new_images=%lld "
-                "old_work=%.0f new_work=%.0f x_first=%d x_count=%d y_first=%d y_count=%d\n",
-                step, rank, int(changed), expected * bz, (expected + length) * bz, begin, end,
-                old_hits, new_hits, int(mismatch), old_images, new_images, old_work, new_work,
-                localcell_info_->get_startidx_bx(), localcell_info_->get_nbx(),
-                localcell_info_->get_startidx_by(), localcell_info_->get_nby());
 }
 #endif
 
@@ -450,7 +326,7 @@ void GintInfo::init_trace_lo_(const UnitCell& ucell, const int nspin)
     ModuleBase::Memory::record("GintInfo::trace_lo_", (long long)(sizeof(int) * trace_lo_.size()), true);
 }
 
-void GintInfo::init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd)
+std::vector<int> GintInfo::build_ijr_info_(const UnitCell& ucell, Grid_Driver& gd, long long& skipped)
 {
     // Partitioned CPU grids can own many atoms without ever using all
     // their pair images together. Only narrow the grid-local matrix, never
@@ -475,7 +351,7 @@ void GintInfo::init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd)
             support.reset();
         }
     }
-    long long skipped = 0;
+    skipped = support ? 0 : -1;
     HContainer<double> hr_gint_local(ucell.nat);
     // prepare the row_index and col_index for construct AtomPairs, they are
     // same, name as orb_index
@@ -542,13 +418,7 @@ void GintInfo::init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd)
                 }
             }
     }
-    if (support)
-    {
-        std::printf("CPU_GRID_SUPPORT skipped_elements=%lld blocks=%d\n", skipped, get_bgrids_num());
-    }
-    this->ijr_info_ = hr_gint_local.get_ijr_info();
-    ModuleBase::Memory::record("GintInfo::ijr_info_", (long long)(sizeof(int) * ijr_info_.size()), true);
-    return;
+    return hr_gint_local.get_ijr_info();
 }
 
 #ifdef __CUDA

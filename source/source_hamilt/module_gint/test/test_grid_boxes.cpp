@@ -284,4 +284,39 @@ TEST(GridBoxes, CopyFloorAndVacuumRecovery)
     EXPECT_TRUE(GridCuts(1, 1, 8, widths).worth_exchange(fft, grid));
 }
 
+TEST(GridBoxes, WholeBoundaryAndRectanglesShareOneCandidate)
+{
+    const int nx = 4;
+    const int ny = 2;
+    const int nz = 8;
+    std::vector<int> widths(nx * ny * nz, 0);
+    for (int i = 0; i < nx * ny; ++i)
+    {
+        widths[nz * i + 1] = 128;
+        widths[nz * i + 2] = 128;
+    }
+    GridCuts cuts(nx, ny, nz, widths);
+    std::vector<GridBox> fft;
+    ModuleGint::GridPartition rect;
+    ModuleGint::GridPartition columns;
+    cuts.propose(2, fft, rect, columns);
+    ASSERT_EQ(2, fft.size());
+    ASSERT_EQ(2, rect.boxes.size());
+    EXPECT_EQ(8, fft[1].hi[2]);
+    EXPECT_GE(rect.boxes[0].lo[2], 1);
+
+    // A full z cut can coincide with the closest whole-column cut.
+    std::vector<int> dense(nx * ny * nz, 48);
+    for (int i = 0; i < nx * ny; ++i) { dense[nz * i] = 80; }
+    GridCuts(nx, ny, nz, dense).propose(2, fft, rect, columns);
+    ASSERT_EQ(2, rect.boxes.size());
+    EXPECT_EQ(3, rect.boxes[0].hi[2]);
+    EXPECT_TRUE(columns.boxes.empty());
+    EXPECT_TRUE(columns.columns.empty());
+    GridCuts(nx, ny, nz, std::vector<int>(nx * ny * nz, 0)).propose(3, fft, rect, columns);
+    EXPECT_TRUE(rect.boxes.empty());
+    EXPECT_TRUE(columns.columns.empty());
+    EXPECT_TRUE(columns.boxes.empty());
+}
+
 } // namespace

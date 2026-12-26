@@ -6,6 +6,7 @@ list(APPEND objects
     big_grid.cpp
     divide_info.cpp
     grid_cost.cpp
+    grid_planner.cpp
     gint_atom.cpp
     gint_info.cpp
     scalar_grid.cpp

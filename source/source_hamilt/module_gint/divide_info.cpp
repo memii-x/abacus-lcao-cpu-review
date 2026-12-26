@@ -2,6 +2,7 @@
 
 #ifdef __MPI
 #include "grid_boxes.h"
+#include "grid_cost.h"
 #include "source_base/module_parallel/para_world.h"
 #include "source_base/parallel_device.h"
 #include <algorithm>
@@ -70,6 +71,7 @@ struct DivideInfo::Exchange
         values.resize(grid_boxes[rank].volume());
         return values.data();
     }
+    int capacity = 0;
     std::vector<double> wire;
     int fields = 0;
     int densities = 0;
@@ -155,17 +157,14 @@ struct DivideInfo::Exchange
     }
 };
 
-bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step)
+bool DivideInfo::map_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step,
+                           const std::vector<GridBox>& fft, const GridPartition& grid, GridLoad& load)
 {
     const auto& uc = *unitcell_info_;
     auto ex = std::make_shared<Exchange>();
-    const GridCuts cuts(uc.get_nbx(), uc.get_nby(), uc.get_nbz(), widths);
-    std::vector<int> columns;
-    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes)
-        && !cuts.split_boundary(ex->fft_boxes, ex->grid_boxes, columns))
-    {
-        return false;
-    }
+    ex->fft_boxes = fft;
+    ex->grid_boxes = grid.boxes;
+    const auto& columns = grid.columns;
     const int rank = pool.rank();
     const GridBox mine = ex->grid_boxes[rank];
     const auto& bg = *uc.get_bgrid_info();
@@ -187,7 +186,11 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     ex->step = step;
 
     ex->comm = pool.comm();
-    int capacity = 0;
+    // One field and one additive density increment. Account for the
+    // local intersection and the clear even when the wire is empty.
+    const auto& local_fft = ex->fft_boxes[rank];
+    const auto& local_grid = ex->grid_boxes[rank];
+    load.copies = local_grid.volume() + 2.0 * local_fft.overlap(local_grid).volume();
     const int ny = uc.get_nby();
     const int nz = uc.get_nbz();
     const GridBox empty = {};
@@ -199,12 +202,16 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
         ex->grid_links.emplace_back(ex->grid_boxes[rank], peer_fft, widths, ny, nz, scale);
         const int send = ex->fft_links.back().count();
         const int recv = ex->grid_links.back().count();
-        capacity = std::max(capacity, std::max(send, recv));
+        ex->capacity = std::max(ex->capacity, std::max(send, recv));
+        load.wire += double(send) + recv;
+        if (send || recv) { ++load.peers; }
+        // The FFT always adds received density, even for a contiguous span.
+        load.copies += send;
+        if (ex->fft_links.back().direct() < 0) { load.copies += send; }
+        if (ex->grid_links.back().direct() < 0) { load.copies += 2.0 * recv; }
         ex->count += send;
         ex->omitted += ex->fft_boxes[rank].overlap(peer_grid).volume() - send;
     }
-    ex->wire.resize(capacity);
-    ex->receive.resize(capacity);
     startidx_bx_new_ = mine.lo[0];
     startidx_by_new_ = mine.lo[1];
     startidx_bz_new_ = mine.lo[2];
@@ -222,12 +229,19 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
         const int past = columns[rank + 1];
         localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bz_new_, nbx_new_, nby_new_, nbz_new_,
                                                           unitcell_info_, first, past);
-        std::printf("CPU_GRID_COLUMNS rank=%d first=%d past=%d\n", rank, first, past);
     }
-    ex->channel(0);
     exchange_ = std::move(ex);
     is_redivided_ = true;
     return true;
+}
+
+void DivideInfo::allocate_exchange()
+{
+    // Only the winning owner map needs mesh-sized staging buffers.
+    auto& e = *exchange_;
+    e.wire.resize(e.capacity);
+    e.receive.resize(e.capacity);
+    e.channel(0);
 }
 
 const double* DivideInfo::import_field(const double* fft, int slot) const

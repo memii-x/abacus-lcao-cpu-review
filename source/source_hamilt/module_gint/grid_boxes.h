@@ -169,6 +169,14 @@ class GridLink
     std::vector<Row> rows_;
 };
 
+// Only the two shortlisted shapes reach the costlier image and matrix
+// inventory. The native candidate is the existing FFT layout.
+struct GridPartition
+{
+    std::vector<GridBox> boxes;
+    std::vector<int> columns;
+};
+
 // Local integration boxes. The FFT still owns its original z slabs.
 // A summed volume table makes each trial cut independent of the mesh volume.
 class GridCuts
@@ -194,6 +202,29 @@ class GridCuts
         }
     }
 
+    void propose(int ranks, std::vector<GridBox>& fft, GridPartition& rect, GridPartition& split) const
+    {
+        rect = GridPartition();
+        split = GridPartition();
+        plan(ranks, fft, rect.boxes);
+        if (!split_boundary(fft, split.boxes, split.columns))
+        {
+            split = GridPartition();
+            return;
+        }
+        if (rect.boxes.empty()) { return; }
+        // A boundary can land exactly between two whole z planes. Compare
+        // boxes by owner, not just by total volume or maximum load.
+        for (int r = 0; r < ranks; ++r)
+        {
+            if (split.columns[r] % domain_.hi[0]) { return; }
+            const auto& a = rect.boxes[r];
+            const auto& b = split.boxes[r];
+            if (a.volume() != b.volume() || a.overlap(b).volume() != a.volume()) { return; }
+        }
+        split = GridPartition();
+    }
+
     // Split work in proportion to the number of owners on either side.
     bool plan(int ranks, std::vector<GridBox>& fft, std::vector<GridBox>& grid) const
     {
@@ -217,7 +248,7 @@ class GridCuts
             while (!cost(slice(active, d, active.lo[d] + 1, true))) { ++active.lo[d]; }
             while (!cost(slice(active, d, active.hi[d] - 1, false))) { --active.hi[d]; }
         }
-        double best = 0.0;
+        double best = -std::numeric_limits<double>::infinity();
         double limit = peak;
         long long retained = -1;
         std::vector<GridBox> boxes(ranks);
@@ -238,11 +269,12 @@ class GridCuts
                 // any competing cut that can move fewer points.
                 const auto kept = assign(fft, boxes, ordered);
                 const double gain = savings(fft, ordered);
-                if (gain <= 0.0 || gain < best || (gain == best && kept <= retained)) { continue; }
+                if (gain < best || (gain == best && kept <= retained)) { continue; }
+                if (std::max(a, b) + 2.0 * total_volume(ordered) / ranks >= peak) { continue; }
                 grid = ordered;
                 retained = kept;
                 best = gain;
-                limit = peak - best;
+                limit = peak - std::max(0.0, best);
             }
         }
         return retained >= 0;
@@ -250,7 +282,7 @@ class GridCuts
 
     // A whole plane can be too coarse, e.g. with an odd number of
     // equally expensive planes. Keep the z order and split a boundary
-    // plane into columns of y blocks only when no rectangular cut pays.
+    // plane into columns of y blocks even when a rectangle is feasible.
     // Storage may overlap on that plane. The work intervals never overlap.
     bool split_boundary(const std::vector<GridBox>& fft, std::vector<GridBox>& grid,
                         std::vector<int>& ends) const
@@ -296,28 +328,31 @@ class GridCuts
             grid[r].lo[2] = ends[r] / nx;
             grid[r].hi[2] = (ends[r + 1] - 1) / nx + 1;
         }
-        return net_gain(fft, grid, after, true) > 0.0;
+        // Only a lower bound for clearing the local density. Exact transfer
+        // volumes (including shared planes) come from the real links.
+        return peak - after > 2.0 * total_volume(grid) / ranks;
     }
 
-    // Each field is packed on the FFT owner and unpacked on the integration
-    // owner. The reverse operation visits the same intersections. Outer
-    // vacuum planes omitted by the partition do not travel in either direction.
+    // Cheap preference between rectangular seeds, before the matrix shape
+    // is known. A negative preference does not veto the final comparison.
     bool worth_exchange(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid) const
     {
         return !fft.empty() && grid.size() == fft.size() && savings(fft, grid) > 0.0;
     }
 
   private:
+    static double total_volume(const std::vector<GridBox>& grid)
+    {
+        double total = 0;
+        for (const auto& box : grid) { total += box.volume(); }
+        return total;
+    }
+
     double savings(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid) const
     {
         double after = 0.0;
         for (const auto& box : grid) { after = std::max(after, cost(box)); }
-        return net_gain(fft, grid, after, false);
-    }
 
-    double net_gain(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid,
-                    double after, bool shared_planes) const
-    {
         GridBox active = grid.front();
         for (const auto& box : grid)
         {
@@ -334,14 +369,7 @@ class GridCuts
         for (std::size_t r = 0; r < fft.size(); ++r)
         {
             before = std::max(before, cost(fft[r]));
-            double send = fft[r].overlap(active).volume();
-            if (shared_planes)
-            {
-                // Both owners receive the boundary field, and each returns
-                // a zero increment on the other owner's columns.
-                send = 0.0;
-                for (const auto& box : grid) { send += fft[r].overlap(box).volume(); }
-            }
+            const double send = fft[r].overlap(active).volume();
             const double receive = grid[r].volume();
             const double local = fft[r].overlap(grid[r]).volume();
             const double volume = send + receive;
