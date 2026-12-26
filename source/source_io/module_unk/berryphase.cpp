@@ -43,6 +43,42 @@ void berryphase::get_occupation_bands()
 }
 
 #ifdef __LCAO
+void berryphase::set_occupations(const ModuleBase::matrix& weights, const K_Vectors& kv,
+                                 int spins, double electrons)
+{
+    const int channels = spins == 2 ? 2 : 1;
+    occupied.assign(channels, -1);
+    const int nk = kv.get_nks();
+    bool valid = nk > 0 && nk == kv.get_nkstot() && nk == weights.nr
+              && int(kv.wk.size()) >= nk && nk % channels == 0;
+    for (int k = 0; valid && k < nk; ++k)
+    {
+        const int spin = k / (nk / channels);
+        if (!(kv.wk[k] > 0.) || (channels == 2 && (int(kv.isk.size()) <= k || kv.isk[k] != spin)))
+        {
+            valid = false;
+            break;
+        }
+        int n = 0;
+        for (int b = 0; b < weights.nc; ++b)
+        {
+            const double f = weights(k,b) / kv.wk[k];
+            if (std::abs(f-1.) < 1.e-7 && b == n) { ++n; }
+            else if (!(std::abs(f) < 1.e-7)) { valid = false; break; }
+        }
+        if (occupied[spin] >= 0 && occupied[spin] != n) { valid = false; }
+        occupied[spin] = n;
+    }
+    const int bands = occupied.front() + (channels == 2 ? occupied.back() : 0);
+    valid = valid && bands > 0 && std::abs(electrons - (spins == 1 ? 2 : 1)*bands) < 1.e-7;
+    if (!valid)
+    {
+        ModuleBase::WARNING_QUIT("Berry phase", "Need a complete mesh and constant integer occupied subspace per spin.");
+    }
+    std::printf("CPU_BERRY occupied=%d second=%d spin=%d\n", occupied.front(),
+                channels == 2 ? occupied.back() : -1, spins);
+}
+
 void berryphase::lcao_init(const UnitCell& ucell,
                            const Grid_Driver& gd,
                            const K_Vectors& kv,
@@ -380,23 +416,36 @@ void berryphase::Berry_Phase(const UnitCell& ucell,
         }
     }
 
+    std::vector<int> columns(total_string, nbands);
     bool local = false;
 #if defined(__LCAO) && defined(__MPI)
     if (paraV && psi_in && input.basis_type == "lcao")
     {
+        if (occupied.size() == 2)
+        {
+            for (int i = 0; i < total_string; ++i) { columns[i] = occupied[i >= total_string/2]; }
+        }
         local = berry_local::evaluate(ucell, *paraV, *psi_in, kv, lcao_method, paraV->desc[2],
-                                      nbands, spins, k_index, nppstr-1, phik);
+                                      nbands, columns, spins, k_index, nppstr-1, phik);
         if (!local && ModuleBase::cpu_scf_mode("on")) { std::printf("CPU_BERRY distributed=1\n"); }
     }
 #endif
     for (int istring = 0; istring < total_string; istring++)
     {
-        if (!local) { phik[istring] = stringPhase(ucell,istring, nbands, npwx, psi_in, rhopw, wfcpw, kv); }
+        if (!local)
+        {
+            phik[istring] = columns[istring] == 0 ? 0. :
+                stringPhase(ucell, istring, columns[istring], npwx, psi_in, rhopw, wfcpw, kv);
+        }
         // transfer phase to complex number
         cphik[istring] = std::complex<double>(cos(phik[istring]), sin(phik[istring]));
         cave = cave + std::complex<double>(wistring[istring], 0.0) * cphik[istring];
     }
 
+    if (!(std::abs(cave) > 1.e-12))
+    {
+        ModuleBase::WARNING_QUIT("Berry phase", "No well-defined mean phase of the polarization strings.");
+    }
     double theta0 = atan2(cave.imag(), cave.real());
     double dtheta = 0.0;
     for (int istring = 0; istring < total_string; istring++)
@@ -436,7 +485,13 @@ void berryphase::Macroscopic_polarization(const UnitCell& ucell,
                                           const ModulePW::PW_Basis_K* wfcpw,
                                           const K_Vectors& kv)
 {
-    get_occupation_bands();
+#ifdef __LCAO
+    if (!occupied.empty()) { occ_nbands = *std::max_element(occupied.begin(), occupied.end()); }
+    else
+#endif
+    {
+        get_occupation_bands();
+    }
 
     GlobalV::ofs_running << "\n\n\n\n";
     GlobalV::ofs_running << " >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>" << std::endl;

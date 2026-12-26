@@ -87,7 +87,7 @@ class LinkTable
 // Every occupied column has one owner in the block-cyclic layout. Reduce
 // one closed string to each owner in a round, then evaluate links locally.
 inline bool evaluate(const UnitCell& cell, const Parallel_Orbitals& pv, const psi::Psi<Complex>& psi,
-                     const K_Vectors& kv, unkOverlap_lcao& ao, int n, int occ, int spins,
+                     const K_Vectors& kv, unkOverlap_lcao& ao, int n, int max_occ, const std::vector<int>& widths, int spins,
                      const std::vector<std::vector<int>>& strings, int links, std::vector<double>& angles)
 {
     int me, ranks, relation;
@@ -97,11 +97,11 @@ inline bool evaluate(const UnitCell& cell, const Parallel_Orbitals& pv, const ps
     const int count = int(strings.size());
     int ready = ModuleBase::cpu_scf_mode("on") && (spins == 1 || spins == 2 || spins == 4)
              && cell.get_npol() == (spins == 4 ? 2 : 1)
-             && relation != MPI_UNEQUAL && count >= ranks && links > 1 && occ > 0 && n >= occ && n <= 1024
-             && pv.desc_wfc[2] == n && pv.desc_wfc[3] >= occ && pv.desc_wfc[4] == pv.desc[4]
+             && relation != MPI_UNEQUAL && count >= ranks && links > 1 && max_occ > 0 && n >= max_occ && n <= 1024
+             && pv.desc_wfc[2] == n && pv.desc_wfc[3] >= max_occ && pv.desc_wfc[4] == pv.desc[4]
              && pv.desc_wfc[5] == pv.desc[5] && pv.desc_wfc[6] == pv.desc[6] && pv.desc_wfc[7] == pv.desc[7]
              && pv.desc_wfc[1] == pv.desc[1] && psi.get_nbasis() == pv.nrow
-             && psi.get_nbands() >= pv.ncol_bands && 1LL*n*occ*links <= (1 << 20);
+             && psi.get_nbands() >= pv.ncol_bands && 1LL*n*max_occ*links <= (1 << 20);
     for (const auto& s : strings)
     {
         if (int(s.size()) != links+1 || s.empty() || s.front() != s.back()) { ready = 0; }
@@ -114,17 +114,16 @@ inline bool evaluate(const UnitCell& cell, const Parallel_Orbitals& pv, const ps
     MPI_Allreduce(MPI_IN_PLACE, &ready, 1, MPI_INT, MPI_MIN, pv.comm());
     if (!ready) { return false; }
 
-    const int block = n*occ;
+    const int block = n*max_occ;
     std::vector<Complex> send(links*block), columns(links*block), mid(n*n), tmp(block);
-    std::vector<int> pivots(occ);
-    ModuleBase::ComplexMatrix overlap(occ,occ);
+    std::vector<int> pivots(max_occ);
     std::fill(angles.begin(), angles.end(), 0.);
     for (int first = 0; first < count; first += ranks)
     {
         for (int root = 0; root < ranks && first+root < count; ++root)
         {
             const auto& s = strings[first+root];
-            for (int b = 0; b < occ; ++b)
+            for (int b = 0; b < widths[first+root]; ++b)
             {
                 const int col = pv.global2local_col(b);
                 if (col < 0) { continue; }
@@ -139,6 +138,9 @@ inline bool evaluate(const UnitCell& cell, const Parallel_Orbitals& pv, const ps
         }
         const int index = first+me;
         if (index >= count) { continue; }
+        const int occ = widths[index];
+        if (!occ) { continue; }
+        ModuleBase::ComplexMatrix overlap(occ,occ);
         const auto& s = strings[index];
         const Vec dk = kv.kvec_c[s[1]] - kv.kvec_c[s[0]];
         Complex product(1.,0.);

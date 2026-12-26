@@ -36,6 +36,10 @@ class berryphase
 
     void get_occupation_bands();
 #ifdef __LCAO
+    // Number of occupied columns per physical spin channel. The wavefunction
+    // weights are consumed before the link calculation, never retained.
+    std::vector<int> occupied;
+    void set_occupations(const ModuleBase::matrix& weights, const K_Vectors& kv, int spins, double electrons);
     void lcao_init(const UnitCell& ucell,
                    const Grid_Driver& gd,
                    const K_Vectors& kv,
