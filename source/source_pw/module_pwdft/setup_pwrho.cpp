@@ -129,8 +129,7 @@ void pw::setup_pwrho(
     }
 
     if (!double_grid) { plan_tiles(*pw_big, ucell, inp); }
-    using Grouping = ModulePW::PW_Basis::ShellGrouping;
-    const auto shells = ModuleBase::cpu_scf_mode("on") ? Grouping::Exact : Grouping::LocalAverage;
+    const auto shells = pw::density_shells(inp);
     pw_rho->initparameters(false, 4.0 * inp.ecutwfc);
     pw_rho->fft_bundle.initfftmode(inp.fft_mode);
     pw_rho->setuptransform();

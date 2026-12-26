@@ -1,4 +1,3 @@
-#include "source_base/cpu_scf.h"
 #include "esolver_fp.h"
 
 #include "source_base/tool_quit.h"
@@ -192,8 +191,7 @@ void ESolver_FP::before_scf(UnitCell& ucell, const int istep)
         // vector FFT grids do not change!!
         this->pw_rho->initgrids(ucell.lat0, ucell.latvec, pw_rho->nx, pw_rho->ny, pw_rho->nz);
         this->pw_rho->collect_local_pw();
-        using Grouping = ModulePW::PW_Basis::ShellGrouping;
-        const auto shells = ModuleBase::cpu_scf_mode("on") ? Grouping::Exact : Grouping::LocalAverage;
+        const auto shells = pw::density_shells(*this->inp_);
         this->pw_rho->collect_uniqgg(shells);
 
         // if double grid used in USPP, update related quantities in dense grid

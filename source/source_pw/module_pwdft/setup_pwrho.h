@@ -8,6 +8,13 @@
 namespace pw
 {
 
+// Distinct shell lengths must stay distinct on every rank, including after cell updates.
+inline ModulePW::PW_Basis::ShellGrouping density_shells(const Input_para& inp)
+{
+    using Grouping = ModulePW::PW_Basis::ShellGrouping;
+    return inp.basis_type == "lcao" ? Grouping::Exact : Grouping::LocalAverage;
+}
+
 void setup_pwrho(
         UnitCell& ucell, // unitcell 
         const bool double_grid, // for USPP
