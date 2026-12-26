@@ -173,14 +173,15 @@ void ScalarGrid::Tile::integrate(const double* v, double dr3, double* work, doub
 
 std::shared_ptr<ScalarGrid> ScalarGrid::build(GintInfo& info, const Bank& bank)
 {
-    // Limit the additional cache, including one real matrix per worker.
+    // Worker zero can accumulate into the destination itself. Other
+    // workers need private space until the local potential is reduced.
     // Oversize layouts continue using the streaming grid kernels.
     const std::size_t limit = 512u * 1024 * 1024;
     const auto& grids = info.get_biggrids();
     if (grids.empty() || !bank.get_nnr()) { return nullptr; }
     const int workers = std::min(teamsize(), static_cast<int>(grids.size()));
     std::size_t stride = 0;
-    long double bytes = static_cast<long double>(bank.get_nnr()) * sizeof(double) * workers;
+    long double bytes = static_cast<long double>(bank.get_nnr()) * sizeof(double) * (workers - 1);
     for (const auto& grid : grids)
     {
         const std::size_t n = grid->get_atoms_num();
@@ -248,8 +249,13 @@ bool ScalarGrid::potential(const double* const* v, double dr3, Bank* hr, int com
         if (hr[spin].get_nnr() != elements_ || !hr[spin].get_wrapper() || !v[spin]) { return false; }
     }
     std::unique_ptr<double[]> work(new (std::nothrow) double[stride_ * workers_]);
-    std::unique_ptr<double[]> partial(new (std::nothrow) double[elements_ * workers_]);
-    if (!work || !partial) { return false; }
+    std::unique_ptr<double[]> partial;
+    if (workers_ > 1)
+    {
+        partial.reset(new (std::nothrow) double[elements_ * (workers_ - 1)]);
+        if (!partial) { return false; }
+    }
+    if (!work) { return false; }
     ModuleBase::timer::start("ScalarGrid", "potential");
 #pragma omp parallel num_threads(workers_)
     {
@@ -257,24 +263,37 @@ bool ScalarGrid::potential(const double* const* v, double dr3, Bank* hr, int com
 #ifdef _OPENMP
         active = omp_get_num_threads();
 #endif
-        double* out = partial.get() + elements_ * worker_id();
-        double* scratch = work.get() + stride_ * worker_id();
-        // Reuse the same thread-private matrix for all Pauli components.
-        // The implicit barrier after the reduction protects the next clear.
+        const int worker = worker_id();
+        double* scratch = work.get() + stride_ * worker;
+        // No other worker touches the destination until the tile barrier.
+        // Both callers provide fresh, zeroed local matrices per component.
         for (int spin = 0; spin < components; ++spin)
         {
-            std::fill_n(out, elements_, 0.);
+            double* target = hr[spin].get_wrapper();
+            double* out = worker ? partial.get() + elements_ * (worker - 1) : target;
+            if (worker) { std::fill_n(out, elements_, 0.0); }
 #pragma omp for schedule(dynamic)
             for (int i = 0; i < static_cast<int>(tiles_.size()); ++i)
             {
                 tiles_[i].integrate(v[spin], dr3, scratch, out);
             }
+            if (active == 1) { continue; }
+            const int pairs = hr[spin].size_atom_pairs();
 #pragma omp for schedule(static)
-            for (std::size_t i = 0; i < elements_; ++i)
+            for (int p = 0; p < pairs; ++p)
             {
-                double sum = 0.0;
-                for (int j = 0; j < active; ++j) { sum += partial[j * elements_ + i]; }
-                hr[spin].get_wrapper()[i] += sum;
+                const auto& pair = hr[spin].get_atom_pair(p);
+                // integrate() visits only upper atom blocks. For i == j
+                // retain every signed image, including both R and -R.
+                if (pair.get_atom_i() > pair.get_atom_j() || !pair.get_R_size()) { continue; }
+                double* values = pair.get_pointer(0);
+                const std::size_t offset = values - target;
+                const std::size_t length = pair.get_R_size() * pair.get_size();
+                for (int j = 1; j < active; ++j)
+                {
+                    const double* add = partial.get() + (j - 1) * elements_ + offset;
+                    for (std::size_t i = 0; i < length; ++i) { values[i] += add[i]; }
+                }
             }
         }
     }
