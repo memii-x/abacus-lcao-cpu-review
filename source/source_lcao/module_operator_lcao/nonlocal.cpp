@@ -1,3 +1,4 @@
+#include "spin_projectors.h"
 #include "projector_blas.h"
 #include "real_projectors.h"
 #include "source_base/cpu_scf.h"
@@ -334,6 +335,13 @@ void Nonlocal<OperatorLCAO<TK, TR>>::calculate_HR()
 
     const Parallel_Orbitals* paraV = this->HR_fixed->get_atom_pair(0).get_paraV();
     const int npol = this->ucell->get_npol();
+    if (npol == 2 && ModuleBase::cpu_scf_mode("on")
+        && spin_projectors::accumulate(*this->ucell, *intor_, *paraV, this->adjs_all, *this->HR_fixed))
+    {
+        std::cout << "CPU_PROJECTORS spinor_centers=" << this->ucell->nat << '\n';
+        ModuleBase::timer::end("Nonlocal", "calculate_HR");
+        return;
+    }
     if (npol == 1 && real_projectors_requested()
         && real_projector_h(*this->ucell, *intor_, *paraV, this->adjs_all, *this->HR_fixed))
     {
