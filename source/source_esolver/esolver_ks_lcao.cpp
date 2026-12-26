@@ -1,7 +1,5 @@
 #include "source_base/parallel_reduce.h"
-#ifdef __MPI
 #include "lcao_grid.h"
-#endif
 #include "source_hamilt/module_xc/xc_functional.h"
 #include <cstdio>
 #include "esolver_ks_lcao.h"

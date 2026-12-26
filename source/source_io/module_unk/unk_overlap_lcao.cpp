@@ -1,3 +1,4 @@
+#include "source_base/tool_quit.h"
 #include "unk_overlap_lcao.h"
 #include "source_base/parallel_comm.h" // use POOL_WORLD, etc.
 #include "source_io/module_parameter/parameter.h"
@@ -610,6 +611,13 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     int info = 0;
     ScalapackConnector::getrf(occBands, occBands, out_matrix, one, one, para_orb.desc, ipiv.data(), &info);
 
+    int invalid = info != 0;
+    MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, DIAG_WORLD);
+    if (invalid)
+    {
+        ModuleBase::WARNING_QUIT("det_berryphase", "Failed LU or singular occupied overlap in Berry link.");
+    }
+
     for (int i = 0; i < occBands; i++) // global
     {
         int ir = para_orb.global2local_row(i); // local
@@ -636,6 +644,10 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     // note: the mpi uses MPI_COMMON_WORLD,so you must make the GlobalV::KPAR = 1.
     std::complex<double> result;
     MPI_Allreduce(&det, &result, 1, MPI_DOUBLE_COMPLEX, MPI_PROD, DIAG_WORLD);
+    if (!(std::abs(result) > 0.) || !std::isfinite(std::abs(result)))
+    {
+        ModuleBase::WARNING_QUIT("det_berryphase", "Undefined phase of zero or non-finite determinant.");
+    }
     return result;
 #endif
 
