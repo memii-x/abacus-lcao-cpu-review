@@ -54,7 +54,7 @@ struct DivideInfo::Exchange
     MPI_Comm comm = MPI_COMM_NULL;
     int rank = 0;
     int step = 0;
-    int count = 0;
+    std::size_t count = 0;
     std::vector<std::vector<double>> channels;
     double* channel(int slot)
     {
@@ -154,7 +154,9 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     const auto& uc = *unitcell_info_;
     auto ex = std::make_shared<Exchange>();
     const GridCuts cuts(uc.get_nbx(), uc.get_nby(), uc.get_nbz(), widths);
-    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes))
+    std::vector<int> columns;
+    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes)
+        && !cuts.split_boundary(ex->fft_boxes, ex->grid_boxes, columns))
     {
         return false;
     }
@@ -196,8 +198,19 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     nbx_new_ = mine.length(0);
     nby_new_ = mine.length(1);
     nbz_new_ = mine.length(2);
-    localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
-                                                      nbx_new_, nby_new_, nbz_new_, unitcell_info_);
+    if (columns.empty())
+    {
+        localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
+                                                          nbx_new_, nby_new_, nbz_new_, unitcell_info_);
+    }
+    else
+    {
+        const int first = columns[rank];
+        const int past = columns[rank + 1];
+        localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bz_new_, nbx_new_, nby_new_, nbz_new_,
+                                                          unitcell_info_, first, past);
+        std::printf("CPU_GRID_COLUMNS rank=%d first=%d past=%d\n", rank, first, past);
+    }
     ex->channel(0);
     exchange_ = std::move(ex);
     is_redivided_ = true;

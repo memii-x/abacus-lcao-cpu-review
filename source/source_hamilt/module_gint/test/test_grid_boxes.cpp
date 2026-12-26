@@ -172,6 +172,56 @@ TEST(GridBoxes, LocalAndWireOffsetsMatchForUnequalStrides)
     }
 }
 
+TEST(GridBoxes, BoundaryPlaneHasOneOwnerPerColumn)
+{
+    for (int ranks = 2; ranks <= 7; ++ranks)
+    {
+        const int nx = 15;
+        const int ny = 11;
+        const int nz = ranks * 3 + 1;
+        const std::vector<int> widths(nx * ny * nz, 128);
+        const GridCuts cuts(nx, ny, nz, widths);
+        std::vector<GridBox> fft;
+        std::vector<GridBox> grid;
+        std::vector<int> ends;
+        cuts.plan(ranks, fft, grid);
+        ASSERT_TRUE(cuts.split_boundary(fft, grid, ends));
+        ASSERT_EQ(0, ends.front());
+        ASSERT_EQ(nx * nz, ends.back());
+        std::vector<int> owners(nx * nz, 0);
+        for (int r = 0; r < ranks; ++r)
+        {
+            EXPECT_LT(ends[r], ends[r + 1]);
+            EXPECT_LT(ends[r + 1] - ends[r], 4 * nx);
+            for (int z = grid[r].lo[2]; z < grid[r].hi[2]; ++z)
+            {
+                for (int x = 0; x < nx; ++x)
+                {
+                    const int col = z * nx + x;
+                    if (col >= ends[r] && col < ends[r + 1]) { ++owners[col]; }
+                }
+            }
+        }
+        for (const auto n : owners) { EXPECT_EQ(1, n); }
+    }
+}
+
+TEST(GridBoxes, BoundaryPlaneRejectsEmptyOrCheapColumns)
+{
+    std::vector<GridBox> fft;
+    std::vector<GridBox> grid;
+    std::vector<int> ends;
+    std::vector<int> widths(9 * 7 * 5, 1);
+    const GridCuts cheap(9, 7, 5, widths);
+    EXPECT_FALSE(cheap.plan(2, fft, grid));
+    EXPECT_FALSE(cheap.split_boundary(fft, grid, ends));
+    std::fill(widths.begin(), widths.end(), 0);
+    widths[1] = 128;
+    const GridCuts single(9, 7, 5, widths);
+    EXPECT_FALSE(single.plan(2, fft, grid));
+    EXPECT_FALSE(single.split_boundary(fft, grid, ends));
+}
+
 TEST(GridBoxes, NoGainKeepsOriginalOwners)
 {
     std::vector<int> widths(2 * 3 * 4, 64);

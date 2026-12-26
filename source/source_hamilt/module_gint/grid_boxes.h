@@ -159,6 +159,57 @@ class GridCuts
         return retained >= 0;
     }
 
+    // A whole plane can be too coarse, e.g. with an odd number of
+    // equally expensive planes. Keep the z order and split a boundary
+    // plane into columns of y blocks only when no rectangular cut pays.
+    // Storage may overlap on that plane. The work intervals never overlap.
+    bool split_boundary(const std::vector<GridBox>& fft, std::vector<GridBox>& grid,
+                        std::vector<int>& ends) const
+    {
+        const int ranks = static_cast<int>(fft.size());
+        const int nx = domain_.hi[0];
+        const int nz = domain_.hi[2];
+        if (ranks < 2 || nx < 2 || nz < ranks) { return false; }
+        const double total = cost(domain_);
+        double peak = 0.0;
+        for (const auto& box : fft) { peak = std::max(peak, cost(box)); }
+        if (peak * ranks <= total) { return false; }
+
+        const int columns = nx * nz;
+        std::vector<double> prefix(columns + 1);
+        for (int z = 0; z < nz; ++z)
+        {
+            for (int x = 0; x < nx; ++x)
+            {
+                const int index = z * nx + x;
+                const GridBox column = {{x, 0, z}, {x + 1, domain_.hi[1], z + 1}};
+                prefix[index + 1] = prefix[index] + cost(column);
+            }
+        }
+        grid.assign(ranks, domain_);
+        ends.assign(ranks + 1, 0);
+        ends.back() = columns;
+        double after = 0.0;
+        for (int r = 0; r < ranks; ++r)
+        {
+            if (r + 1 < ranks)
+            {
+                const double target = total * (r + 1) / ranks;
+                const auto upper = std::lower_bound(prefix.begin(), prefix.end(), target);
+                if (upper == prefix.end() || upper == prefix.begin()) { return false; }
+                const int high = static_cast<int>(upper - prefix.begin());
+                const bool nearer = target - prefix[high - 1] < prefix[high] - target;
+                ends[r + 1] = nearer ? high - 1 : high;
+            }
+            const double load = prefix[ends[r + 1]] - prefix[ends[r]];
+            if (load <= 0.0 || load >= peak) { return false; }
+            after = std::max(after, load);
+            grid[r].lo[2] = ends[r] / nx;
+            grid[r].hi[2] = (ends[r + 1] - 1) / nx + 1;
+        }
+        return net_gain(fft, grid, after, true) > 0.0;
+    }
+
     // Each field is packed on the FFT owner and unpacked on the integration
     // owner. The reverse operation visits the same intersections. Outer
     // vacuum planes omitted by the partition do not travel in either direction.
@@ -170,8 +221,15 @@ class GridCuts
   private:
     double savings(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid) const
     {
-        GridBox active = grid.front();
         double after = 0.0;
+        for (const auto& box : grid) { after = std::max(after, cost(box)); }
+        return net_gain(fft, grid, after, false);
+    }
+
+    double net_gain(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid,
+                    double after, bool shared_planes) const
+    {
+        GridBox active = grid.front();
         for (const auto& box : grid)
         {
             for (int d = 0; d < 3; ++d)
@@ -179,7 +237,6 @@ class GridCuts
                 active.lo[d] = std::min(active.lo[d], box.lo[d]);
                 active.hi[d] = std::max(active.hi[d], box.hi[d]);
             }
-            after = std::max(after, cost(box));
         }
         double before = 0.0;
         double traffic = 0.0;
@@ -188,7 +245,14 @@ class GridCuts
         for (std::size_t r = 0; r < fft.size(); ++r)
         {
             before = std::max(before, cost(fft[r]));
-            const double send = fft[r].overlap(active).volume();
+            double send = fft[r].overlap(active).volume();
+            if (shared_planes)
+            {
+                // Both owners receive the boundary field, and each returns
+                // a zero increment on the other owner's columns.
+                send = 0.0;
+                for (const auto& box : grid) { send += fft[r].overlap(box).volume(); }
+            }
             const double receive = grid[r].volume();
             const double local = fft[r].overlap(grid[r]).volume();
             const double volume = send + receive;
