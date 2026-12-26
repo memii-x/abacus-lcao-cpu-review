@@ -1,4 +1,5 @@
 #include "source_base/cpu_scf.h"
+#include <new>
 #include "source_pw/module_pwdft/force_phases.h"
 #include "force_stress_lcao.h"
 
@@ -428,7 +429,14 @@ bool bind_force_phases(const UnitCell& cell, const ModulePW::PW_Basis& basis, co
         }
     }
 
-    result.indices.resize(basis.npw);
+    try
+    {
+        result.indices.resize(basis.npw);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
     int bad = 0;
 #pragma omp parallel for reduction(|:bad) schedule(static)
     for (int ig = 0; ig < basis.npw; ++ig)
@@ -483,11 +491,20 @@ void Force_Stress_LCAO<T>::calForcePwPart(UnitCell& ucell,
     {
         Forces<double, base_device::DEVICE_CPU> f_pw(nat);
         ModulePW::ForcePhases view;
-        const auto* phases = ModuleBase::cpu_scf_mode("on") && bind_force_phases(ucell, *rhopw, sf, view)
-                                 ? &view : nullptr;
+        const ModulePW::ForcePhases* phases = nullptr;
         if (ModuleBase::cpu_scf_mode("on"))
         {
-            std::printf("CPU_FORCE phases=%d atoms=%d npw=%d\n", int(phases != nullptr), ucell.nat, rhopw->npw);
+            int core_atoms = 0;
+            for (int it = 0; it < ucell.ntype; ++it)
+            {
+                if (ucell.atoms[it].ncpp.nlcc) { core_atoms += ucell.atoms[it].na; }
+            }
+            const bool reuse = ModulePW::ForcePhases::worthwhile(ucell.nat, core_atoms, vnew_exist,
+                                                                rhopw->npw, rhopw->nx, rhopw->ny, rhopw->nz);
+            if (reuse && bind_force_phases(ucell, *rhopw, sf, view)) { phases = &view; }
+            const char* reason = phases ? "bound" : (reuse ? "unavailable" : "direct_cost");
+            std::printf("CPU_FORCE phases=%d atoms=%d npw=%d core_atoms=%d reason=%s\n",
+                        int(phases != nullptr), ucell.nat, rhopw->npw, core_atoms, reason);
         }
         f_pw.cal_force_loc_phased(ucell, fvl_dvl, rhopw, locpp.vloc, chr, phases);
         f_pw.cal_force_ew_phased(ucell, fewalds, rhopw, &sf, phases);

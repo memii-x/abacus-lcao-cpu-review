@@ -54,3 +54,13 @@ TEST(ForcePhases, RoundoffScalesWithProductsAndRejectsInvalidInput)
         EXPECT_FALSE(Check::matches_component(s, s, s, -3*s));
     }
 }
+
+TEST(ForcePhases, ScanCostDependsOnLocalWork)
+{
+    using Check = ModulePW::ForcePhases;
+    EXPECT_FALSE(Check::worthwhile(32, 32, true, 0, 12, 12, 200));
+    EXPECT_FALSE(Check::worthwhile(3, 0, false, 50, 12, 12, 200));
+    EXPECT_TRUE(Check::worthwhile(3, 0, false, 10000, 12, 12, 200));
+    EXPECT_FALSE(Check::worthwhile(1, 0, false, 100, 24, 24, 24));
+    EXPECT_TRUE(Check::worthwhile(1, 1, true, 100, 24, 24, 24));
+}

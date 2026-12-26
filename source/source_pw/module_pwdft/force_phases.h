@@ -19,6 +19,17 @@ struct ForcePhases
     int stride[3] = {};
     std::vector<Index> indices;
 
+    // All channels share the same ionic phase. Compare the number of
+    // trigonometric evaluations with the G scan and the three axis scans.
+    // This local estimate never selects a different density or force term.
+    static bool worthwhile(int atoms, int core_atoms, bool scc, int npw, int nx, int ny, int nz)
+    {
+        if (atoms <= 0 || npw <= 0 || nx <= 0 || ny <= 0 || nz <= 0) { return false; }
+        const double rows = (scc ? 3.0 : 2.0) * atoms + core_atoms;
+        const double checks = npw + atoms * (2.0 * (double(nx) + ny + nz) + 3.0);
+        return rows * npw > checks;
+    }
+
     static bool valid_index(double h, int extent)
     {
         return std::isfinite(h) && std::abs(h) <= extent && std::trunc(h) == h;
