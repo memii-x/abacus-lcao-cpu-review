@@ -1,3 +1,5 @@
+#include "source_base/cpu_scf.h"
+#include "source_base/parallel_reduce.h"
 #include "esolver_fp.h"
 
 #include "source_base/tool_quit.h"
@@ -112,7 +114,16 @@ void ESolver_FP::before_all_runners(BaseCell& basecell, const Input_para& inp)
     this->sf.set(this->pw_rhod, inp.nbspline);
 
     //! 4) init charge extrapolation
-    this->CE.Init_CE(inp.nspin, ucell.nat, this->pw_rhod->nrxx, inp.chg_extrap);
+    // A single point has no next ionic position. Socket clients can receive
+    // another geometry even with calculation=scf. Keep unsupported input values
+    // visible to Init_CE's normal validation.
+    int skip_history = inp.basis_type == "lcao" && inp.esolver_type == "ksdft" && inp.calculation == "scf"
+                       && !inp.socket_driver && !inp.test_charge && ModuleBase::cpu_scf_mode("on")
+                       && (inp.chg_extrap == "atomic" || inp.chg_extrap == "first-order"
+                           || inp.chg_extrap == "second-order");
+    Parallel_Reduce::reduce_min(skip_history);
+    this->CE.Init_CE(inp.nspin, ucell.nat, this->pw_rhod->nrxx, skip_history ? "none" : inp.chg_extrap);
+    if (skip_history) { std::printf("CPU_CHARGE history=unused_single_point\n"); }
 
     //! 5) symmetry analysis should be performed every time the cell is changed
     if (ModuleSymmetry::Symmetry::symm_flag == 1)
