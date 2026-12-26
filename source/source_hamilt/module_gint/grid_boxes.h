@@ -113,8 +113,7 @@ class GridCuts
         return retained >= 0;
     }
 
-    // Keep the original four-rank search and tie order unchanged. A
-    // power-of-two pool can exchange intersections with XOR partners.
+    // Split work in proportion to the number of owners on either side.
     bool plan(int ranks, std::vector<GridBox>& fft, std::vector<GridBox>& grid) const
     {
         if (ranks == 4)
@@ -127,7 +126,7 @@ class GridCuts
             return true;
         }
         const int nz = domain_.hi[2];
-        if (ranks < 2 || (ranks & (ranks - 1)) || nz < ranks) { return false; }
+        if (ranks < 2 || nz < ranks) { return false; }
         fft.assign(ranks, domain_);
         double peak = 0.0;
         const auto first = [=](int r) { return r * (nz / ranks) + std::min(r, nz % ranks); };
@@ -150,9 +149,9 @@ class GridCuts
                 const int half = ranks / 2;
                 const auto left = slice(active, d, k, true);
                 const auto right = slice(active, d, k, false);
-                if (std::max(cost(left), cost(right)) > peak * half) { continue; }
+                if (cost(left) > peak * half || cost(right) > peak * (ranks - half)) { continue; }
                 const double a = split(left, boxes.data(), half);
-                const double b = split(right, boxes.data() + half, half);
+                const double b = split(right, boxes.data() + half, ranks - half);
                 const double load = std::max(a,b);
                 if (!a || !b || load > peak || (load == peak && retained < 0)) { continue; }
                 std::vector<GridBox> ordered(ranks);
@@ -191,9 +190,9 @@ class GridCuts
             return cost(box);
         }
         GridBox left, right;
-        if (!bisect(box, left, right)) { return 0.0; }
+        if (!weighted_cut(box, left, right, count)) { return 0.0; }
         const double a = split(left, out, count/2);
-        const double b = split(right, out + count/2, count/2);
+        const double b = split(right, out + count/2, count - count/2);
         return a && b ? std::max(a,b) : 0.0;
     }
 
@@ -288,22 +287,32 @@ class GridCuts
 
     double bisect(const GridBox& box, GridBox& left, GridBox& right) const
     {
+        return weighted_cut(box, left, right, 2);
+    }
+
+    double weighted_cut(const GridBox& box, GridBox& left, GridBox& right, int parts) const
+    {
         const double total = cost(box);
+        const int first = parts / 2;
+        const int second = parts - first;
         double best = total;
+        double largest = 0.0;
         for (int d = 2; d >= 0; --d)
         {
             for (int k = box.lo[d] + 1; k < box.hi[d]; ++k)
             {
                 const GridBox part = slice(box, d, k, true);
                 const double w = cost(part);
-                const double peak = std::max(w, total - w);
+                if (w <= 0.0 || w >= total) { continue; }
+                const double peak = std::max(w / first, (total - w) / second);
                 if (peak >= best) { continue; }
                 best = peak;
+                largest = std::max(w, total - w);
                 left = part;
                 right = slice(box, d, k, false);
             }
         }
-        return best < total ? best : 0.0;
+        return largest;
     }
 };
 } // namespace ModuleGint

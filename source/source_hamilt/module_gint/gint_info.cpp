@@ -87,7 +87,7 @@ const DivideInfo* GintInfo::paired_grid() const
 void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int step)
 {
     const int ranks = pool.size();
-    if (ranks < 2 || (ranks & (ranks - 1)) || unitcell_info_->get_nbz() < ranks)
+    if (ranks < 2 || unitcell_info_->get_nbz() < ranks)
     {
         std::printf("CPU_GRID balance=off reason=rank_or_slab_count rank=%d\n", pool.rank());
         return;

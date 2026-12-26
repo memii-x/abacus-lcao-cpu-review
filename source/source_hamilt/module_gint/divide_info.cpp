@@ -72,11 +72,12 @@ struct DivideInfo::Exchange
         const auto& src = reverse ? grid_boxes : fft_boxes;
         const auto& dst = reverse ? fft_boxes : grid_boxes;
         const int tag = reverse ? density_tag : potential_tag;
-        // At each round the same XOR mask pairs the active ranks. Each
-        // direction can have a different volume, including zero.
-        for (int mask = 0; mask < static_cast<int>(src.size()); ++mask)
+        // For phase p, i talks to p-i mod N. This involution visits each
+        // peer exactly once, including the self copy, also for odd N.
+        const int size = static_cast<int>(src.size());
+        for (int phase = 0; phase < size; ++phase)
         {
-            const int other = rank ^ mask;
+            const int other = phase >= rank ? phase - rank : size - (rank - phase);
             const int out = src[rank].overlap(dst[other]).volume();
             const int in = dst[rank].overlap(src[other]).volume();
             if (!out && !in) { continue; }
@@ -85,7 +86,7 @@ struct DivideInfo::Exchange
                 std::copy_n(from + offset, n, wire.data() + pos);
             });
             copy_time += elapsed_since(pack);
-            if (mask)
+            if (other != rank)
             {
                 const auto message = SlabClock::now();
                 const auto send = [&]() {
@@ -97,7 +98,7 @@ struct DivideInfo::Exchange
                 message_time += elapsed_since(message);
             }
             const auto unpack = SlabClock::now();
-            const double* buffer = mask ? receive.data() : wire.data();
+            const double* buffer = other != rank ? receive.data() : wire.data();
             dst[rank].rows(src[other], [&](int offset, int pos, int n) {
                 if (reverse)
                 {
