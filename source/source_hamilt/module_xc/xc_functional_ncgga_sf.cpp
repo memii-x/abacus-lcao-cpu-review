@@ -180,6 +180,7 @@ std::tuple<double, double, ModuleBase::matrix> v_xc_ncgga_sf_builtin(const int& 
     std::vector<NcggaSpinMapPoint> spin_map(nrxx);
     const std::vector<int> ids = XC_Functional::get_func_id();
     const bool threaded = ModuleBase::cpu_scf_mode("on") && nrxx >= 4096 && is_threadsafe_builtin(ids, is_gga);
+    module_charge::XCGridScope derivatives(chr, nullptr, 4, is_gga);
     const auto* grid = module_charge::XCGridScope::current();
     const bool paired_fft = grid && grid->matches(chr) && nrxx == rhopw->nrxx;
     if (paired_fft && is_gga)

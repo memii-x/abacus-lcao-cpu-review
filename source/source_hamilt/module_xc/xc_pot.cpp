@@ -1,3 +1,4 @@
+#include "source_estate/module_charge/xc_grid_share.h"
 // This file contains interface to xc_functional class:
 // 1. v_xc : which takes rho as input, and v_xc as output
 // 2. v_xc_libxc : which does the same thing as v_xc, but calling libxc
@@ -115,6 +116,7 @@ std::tuple<double, double, ModuleBase::matrix> XC_Functional::v_xc(
     }
 
     ModuleBase::timer::start("XC_Functional", "v_xc");
+    module_charge::XCGridScope derivatives(chr, ucell, nspin, func_type == 2 && nspin == 1);
 
     //Exchange-Correlation potential Vxc(r) from n(r)
     double etxc = 0.0;

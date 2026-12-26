@@ -30,13 +30,23 @@ class XCGridScope
     XCGridScope(const Density* charge, const UnitCell* cell, int spins, bool gradient)
         : previous_(slot()), charge_(charge), cell_(cell)
     {
+        // v_xc may be called by an output or force term, independently of
+        // Potential. Reuse a matching scope, otherwise bind a fresh one.
+        // A null cell is allowed for the direct four-component transform.
+        if (previous_ && previous_->charge_ == charge && previous_->spins_ == spins
+            && previous_->grid_ == (charge ? charge->rhopw : nullptr)
+            && (previous_->cell_ == cell || (spins == 4 && !cell)))
+        {
+            return;
+        }
+        spins_ = spins;
         if (gradient && charge && charge->rhopw && (spins == 1 || spins == 4))
         {
             const auto& pw = *charge->rhopw;
             int missing = !ModuleBase::cpu_scf_mode("on") || pw.gamma_only || pw.get_device() != "cpu"
                           || pw.get_precision() != "double" || pw.nrxx != charge->nrxx
                           || pw.nmaxgr < std::max(pw.nrxx, pw.npw);
-            Parallel_Reduce::reduce_pool(&missing, 1);
+            if (pw.poolnproc > 1) { Parallel_Reduce::reduce_pool(&missing, 1); }
             if (!missing)
             {
                 grid_ = &pw;
@@ -45,7 +55,8 @@ class XCGridScope
                 if (scalar_)
                 {
                     rho_ = charge->rho[0];
-                    valence_.resize(pw.nmaxgr);
+                    size_ = pw.nmaxgr;
+
                     if (paired_)
                     {
                         field.resize(pw.nmaxgr);
@@ -71,6 +82,7 @@ class XCGridScope
                             const double* rho, int nspin)
     {
         if (!scalar_ || grid != grid_ || cell != cell_ || rho != rho_ || nspin != 1) { return nullptr; }
+        valence_.resize(size_);
         available_ = true;
         return valence_.data();
     }
@@ -80,7 +92,7 @@ class XCGridScope
     {
         if (!scalar_ || charge != charge_ || grid != grid_ || cell != cell_) { return false; }
         int missing = !available_;
-        Parallel_Reduce::reduce_pool(&missing, 1);
+        if (charge->rhopw->poolnproc > 1) { Parallel_Reduce::reduce_pool(&missing, 1); }
         available_ = false;
         if (missing) { return false; }
         std::copy_n(valence_.data(), charge->rhopw->npw, charge->rhog[0]);
@@ -127,7 +139,7 @@ class XCGridScope
         int invalid = pw.nx != pw.fftnx || pw.ny != pw.fftny || pw.nz != pw.fftnz
                       || !pw.ig2isz || !pw.is2fftixy || !pw.gdirect
                       || pw.nxy <= 0 || pw.nxy > std::numeric_limits<int>::max() / 3;
-        Parallel_Reduce::reduce_pool(&invalid, 1);
+        if (pw.poolnproc > 1) { Parallel_Reduce::reduce_pool(&invalid, 1); }
         if (invalid) { return false; }
         std::vector<int> sticks(3 * pw.nxy, 0);
         for (int g = 0; g < pw.npw; ++g)
@@ -139,7 +151,7 @@ class XCGridScope
             band[2] = band[0] ? std::max(band[2], z) : z;
             ++band[0];
         }
-        Parallel_Reduce::reduce_pool(sticks.data(), static_cast<int>(sticks.size()));
+        if (pw.poolnproc > 1) { Parallel_Reduce::reduce_pool(sticks.data(), static_cast<int>(sticks.size())); }
         return closed(pw.nx, pw.ny, pw.nz, sticks);
     }
 
@@ -149,6 +161,8 @@ class XCGridScope
     const ModulePW::PW_Basis* grid_ = nullptr;
     const double* rho_ = nullptr;
     std::vector<Complex> valence_;
+    int size_ = 0;
+    int spins_ = 0;
     bool scalar_ = false;
     bool paired_ = false;
     bool available_ = false;
