@@ -1,4 +1,6 @@
+#include "force_phases.h"
 #include "force_pw.h"
+#include "source_estate/module_charge/radial_table.h"
 #include "source_base/parallel_reduce.h"
 #include "stress_func.h"
 // new
@@ -27,6 +29,18 @@ void Forces<FPTYPE, Device>::cal_force_scc(ModuleBase::matrix& forcescc,
                                            const bool vnew_exist,
                                            const bool* numeric,
                                            const UnitCell& ucell_in) {
+    this->cal_force_scc_phased(forcescc, rho_basis, vnew, vnew_exist, numeric, ucell_in, nullptr);
+}
+
+template <typename FPTYPE, typename Device>
+void Forces<FPTYPE, Device>::cal_force_scc_phased(ModuleBase::matrix& forcescc,
+                                           const ModulePW::PW_Basis* const rho_basis,
+                                           const ModuleBase::matrix& vnew,
+                                           const bool vnew_exist,
+                                           const bool* numeric,
+                                           const UnitCell& ucell_in,
+                                          const ModulePW::ForcePhases* phases)
+{
     ModuleBase::TITLE("Forces", "cal_force_scc");
     ModuleBase::timer::start("Forces", "cal_force_scc");
 
@@ -81,18 +95,22 @@ void Forces<FPTYPE, Device>::cal_force_scc(ModuleBase::matrix& forcescc,
     }
 
     double fact = 2.0;
+    // Keep the device state set by deriv_drhoc_scc even on hits.
+    this->device = base_device::get_device_type(this->ctx);
+    const bool reuse = this->device == base_device::CpuDevice && module_charge::radial::requested(*rho_basis);
     for (int nt = 0; nt < ucell_in.ntype; nt++) 
     {
         //		Here we compute the G.ne.0 term
-        const int mesh = ucell_in.atoms[nt].ncpp.msh;
-        this->deriv_drhoc_scc(numeric,
-                mesh,
-                ucell_in.atoms[nt].ncpp.r.data(),
-                ucell_in.atoms[nt].ncpp.rab.data(),
-                ucell_in.atoms[nt].ncpp.rho_at.data(),
-                rhocgnt.data(),
-                rho_basis,
-                ucell_in);        
+        const auto& pp = ucell_in.atoms[nt].ncpp;
+        const bool numeric_input = numeric != nullptr;
+        // Use raw rho_at with the SCC zero mode, never the atomic-density table.
+        const module_charge::radial::Input key{nt, pp.msh, pp.r.data(), pp.rab.data(), pp.rho_at.data(),
+                                                numeric_input, rho_basis->ngg, rho_basis->gg_uniq,
+                                                ucell_in.tpiba, ucell_in.omega};
+        module_charge::radial::evaluate<module_charge::radial::Path::ForceSCC>(reuse, key, rhocgnt, [&]() {
+            this->deriv_drhoc_scc(numeric_input, pp.msh, pp.r.data(), pp.rab.data(), pp.rho_at.data(),
+                                  rhocgnt.data(), rho_basis, ucell_in);
+        });
         int iat = 0;
         for (int it = 0; it < ucell_in.ntype; it++) {
             for (int ia = 0; ia < ucell_in.atoms[it].na; ia++) {
@@ -113,9 +131,13 @@ void Forces<FPTYPE, Device>::cal_force_scc(ModuleBase::matrix& forcescc,
                             = rho_basis->gcar[ig];
                         const double rhocgntigg
                             = rhocgnt[rho_basis->ig2igg[ig]];
-                        const double arg = ModuleBase::TWO_PI * (gv * pos);
-                        double sinp = 0.0, cosp = 0.0;
-                        ModuleBase::libm::sincos(arg, &sinp, &cosp);
+                        double sinp, cosp;
+                        if (phases) { phases->evaluate(iat, ig, sinp, cosp); }
+                        else
+                        {
+                            const double arg = ModuleBase::TWO_PI * (gv * pos);
+                            ModuleBase::libm::sincos(arg, &sinp, &cosp);
+                        }
                         const std::complex<double> cpm
                             = std::complex<double>(sinp, cosp) * conj(psic[ig]);
 
