@@ -136,8 +136,7 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     const auto& uc = *unitcell_info_;
     auto ex = std::make_shared<Exchange>();
     const GridCuts cuts(uc.get_nbx(), uc.get_nby(), uc.get_nbz(), widths);
-    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes)
-        || !cuts.worth_exchange(ex->fft_boxes, ex->grid_boxes))
+    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes))
     {
         return false;
     }

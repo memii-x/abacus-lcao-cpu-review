@@ -86,10 +86,18 @@ class GridCuts
         }
         if (!peak) { return false; }
         GridBox active = domain_;
-        while (!cost(slice(active, 2, active.lo[2] + 1, true))) { ++active.lo[2]; }
-        while (!cost(slice(active, 2, active.hi[2] - 1, false))) { --active.hi[2]; }
+        // Only the integration mesh can omit outer planes with no support.
+        // The FFT keeps all points, including vacuum, on its original slabs.
+        for (int d = 0; d < 3; ++d)
+        {
+            while (!cost(slice(active, d, active.lo[d] + 1, true))) { ++active.lo[d]; }
+            while (!cost(slice(active, d, active.hi[d] - 1, false))) { --active.hi[d]; }
+        }
+        double best = 0.0;
+        double limit = peak;
         long long retained = -1;
         std::vector<GridBox> boxes(ranks);
+        std::vector<GridBox> ordered(ranks);
         for (int d = 2; d >= 0; --d)
         {
             for (int k = active.lo[d] + 1; k < active.hi[d]; ++k)
@@ -97,17 +105,20 @@ class GridCuts
                 const int half = ranks / 2;
                 const auto left = slice(active, d, k, true);
                 const auto right = slice(active, d, k, false);
-                if (cost(left) > peak * half || cost(right) > peak * (ranks - half)) { continue; }
+                if (cost(left) > limit * half || cost(right) > limit * (ranks - half)) { continue; }
                 const double a = split(left, boxes.data(), half);
                 const double b = split(right, boxes.data() + half, ranks - half);
-                const double load = std::max(a,b);
-                if (!a || !b || load > peak || (load == peak && retained < 0)) { continue; }
-                std::vector<GridBox> ordered(ranks);
+                if (!a || !b || std::max(a, b) >= limit) { continue; }
+                // A lower peak can still lose to a nearby slab boundary.
+                // Compare the gain after matching owners, before discarding
+                // any competing cut that can move fewer points.
                 const auto kept = assign(fft, boxes, ordered);
-                if (load == peak && kept <= retained) { continue; }
-                grid.swap(ordered);
+                const double gain = savings(fft, ordered);
+                if (gain <= 0.0 || gain < best || (gain == best && kept <= retained)) { continue; }
+                grid = ordered;
                 retained = kept;
-                peak = load;
+                best = gain;
+                limit = peak - best;
             }
         }
         return retained >= 0;
@@ -118,15 +129,21 @@ class GridCuts
     // vacuum planes omitted by the partition do not travel in either direction.
     bool worth_exchange(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid) const
     {
-        if (fft.empty() || grid.size() != fft.size()) { return false; }
-        GridBox active = domain_;
-        active.lo[2] = grid.front().lo[2];
-        active.hi[2] = grid.front().hi[2];
+        return !fft.empty() && grid.size() == fft.size() && savings(fft, grid) > 0.0;
+    }
+
+  private:
+    double savings(const std::vector<GridBox>& fft, const std::vector<GridBox>& grid) const
+    {
+        GridBox active = grid.front();
         double after = 0.0;
         for (const auto& box : grid)
         {
-            active.lo[2] = std::min(active.lo[2], box.lo[2]);
-            active.hi[2] = std::max(active.hi[2], box.hi[2]);
+            for (int d = 0; d < 3; ++d)
+            {
+                active.lo[d] = std::min(active.lo[d], box.lo[d]);
+                active.hi[d] = std::max(active.hi[d], box.hi[d]);
+            }
             after = std::max(after, cost(box));
         }
         double before = 0.0;
@@ -145,16 +162,16 @@ class GridCuts
             remote = std::max(remote, wire);
             traffic = std::max(traffic, volume + wire);
         }
-        if (!(before > after && after > 0.0 && packed > 0.0)) { return false; }
+        if (!(before > after && after > 0.0 && packed > 0.0)) { return 0.0; }
         // Width squared estimates pair work. Charge one read and one write
         // per copy, in scalar operations per tile point. Keep the old 15%
         // allowance for fully remote work, scaled by the busy link fraction.
         // This is a scheduling heuristic, not a prediction of elapsed time.
-        const double saved = before - after;
-        return saved > 2.0 * traffic && saved * packed >= 0.15 * before * remote;
+        const double copy_floor = 2.0 * traffic;
+        const double link_cost = 0.15 * before * remote / packed;
+        return before - after - std::max(copy_floor, link_cost);
     }
 
-  private:
     GridBox domain_;
     std::size_t sy_;
     std::size_t sz_;

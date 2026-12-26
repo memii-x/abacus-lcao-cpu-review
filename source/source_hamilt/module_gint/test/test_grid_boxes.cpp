@@ -80,6 +80,58 @@ TEST(GridBoxes, SamePeakSavingsDifferentTraffic)
     EXPECT_FALSE(cuts.worth_exchange(old_boxes, old_boxes));
 }
 
+TEST(GridBoxes, SlightlyHeavierSlabBeatsPerfectButRemoteSplit)
+{
+    // Cutting x would halve the work exactly but move half the mesh.
+    // Moving a single z plane is cheaper and still lowers the peak.
+    std::vector<int> widths(80, 100);
+    std::fill_n(widths.begin(), 3, 120);
+    std::fill_n(widths.begin() + 40, 3, 120);
+    const GridCuts cuts(2, 1, 40, widths);
+    std::vector<GridBox> fft;
+    std::vector<GridBox> grid;
+    ASSERT_TRUE(cuts.plan(2, fft, grid));
+    EXPECT_EQ(19, grid[0].hi[2]);
+    EXPECT_EQ(19, grid[1].lo[2]);
+    EXPECT_TRUE(cuts.worth_exchange(fft, grid));
+    const std::vector<GridBox> remote = {{{0, 0, 0}, {1, 1, 40}}, {{1, 0, 0}, {2, 1, 40}}};
+    EXPECT_FALSE(cuts.worth_exchange(fft, remote));
+}
+
+TEST(GridBoxes, TrimOnlyEmptyOuterPlanesOnEachAxis)
+{
+    std::vector<int> widths(6 * 5 * 8);
+    for (int x = 1; x < 5; ++x)
+    {
+        for (int y = 2; y < 4; ++y)
+        {
+            widths[(x * 5 + y) * 8 + 2] = 32;
+        }
+    }
+    const GridCuts cuts(6, 5, 8, widths);
+    std::vector<GridBox> fft;
+    std::vector<GridBox> grid;
+    ASSERT_TRUE(cuts.plan(3, fft, grid));
+    const GridBox support = {{1, 2, 2}, {5, 4, 3}};
+    long long touched = 0;
+    for (const auto& owner : grid)
+    {
+        EXPECT_EQ(owner.volume(), owner.overlap(support).volume());
+        touched += owner.volume();
+    }
+    EXPECT_EQ(support.volume(), touched);
+    EXPECT_EQ(6 * 5 * 8, fft[0].volume() + fft[1].volume() + fft[2].volume());
+}
+
+TEST(GridBoxes, NoGainKeepsOriginalOwners)
+{
+    std::vector<int> widths(2 * 3 * 4, 64);
+    const GridCuts cuts(2, 3, 4, widths);
+    std::vector<GridBox> fft;
+    std::vector<GridBox> grid;
+    EXPECT_FALSE(cuts.plan(2, fft, grid));
+}
+
 TEST(GridBoxes, CopyFloorAndVacuumRecovery)
 {
     const std::vector<GridBox> fft = {{{0, 0, 0}, {1, 1, 4}}, {{0, 0, 4}, {1, 1, 8}}};
