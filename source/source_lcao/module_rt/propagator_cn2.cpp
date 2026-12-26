@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "propagator.h"
 #include "source_base/global_function.h"
 #include "source_base/module_container/ATen/kernels/blas.h"
@@ -30,7 +31,7 @@ void Propagator::compute_propagator_cn2(const int nlocal,
     ModuleBase::GlobalFunc::ZEROS(Numerator, this->ParaV->nloc);
     BlasConnector::copy(this->ParaV->nloc, Htmp, 1, Numerator, 1);
 
-    std::complex<double>* Denominator = new std::complex<double>[this->ParaV->nloc];
+    std::complex<double>* Denominator = new std::complex<double>[ModuleBase::lu_storage(this->ParaV->nloc)];
     ModuleBase::GlobalFunc::ZEROS(Denominator, this->ParaV->nloc);
     BlasConnector::copy(this->ParaV->nloc, Htmp, 1, Denominator, 1);
 
@@ -117,7 +118,7 @@ void Propagator::compute_propagator_cn2(const int nlocal,
     // (3) Next, invert Denominator
     // What is the size of ipiv exactly? Need to check ScaLAPACK documentation!
     // But anyway, not this->ParaV->nloc
-    int* ipiv = new int[this->ParaV->nrow + this->ParaV->nb];
+    int* ipiv = new int[ModuleBase::lu_pivots(this->ParaV->nrow, this->ParaV->desc[4])];
     ModuleBase::GlobalFunc::ZEROS(ipiv, this->ParaV->nrow + this->ParaV->nb);
     int info = 0;
     // (3.1) compute ipiv

@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "force_rt_overlap.h"
 
 #include "source_base/module_external/lapack_connector.h"
@@ -26,7 +27,7 @@ void cal_foverlap_rt(ModuleBase::matrix& foverlap,
     const long nloc = pv.nloc;
     const int nrow = pv.nrow;
     std::vector<std::complex<double>> Htmp(nloc);
-    std::vector<std::complex<double>> Sinv(nloc);
+    std::vector<std::complex<double>> Sinv(ModuleBase::lu_storage(nloc));
     std::vector<std::complex<double>> dsxk(nloc);
     std::vector<std::complex<double>> pdsxk(nloc);
     std::vector<std::complex<double>> tmp1(nloc);
@@ -55,7 +56,7 @@ void cal_foverlap_rt(ModuleBase::matrix& foverlap,
         BlasConnector::copy(nloc, h_mat.p, inc, Htmp.data(), inc);
         BlasConnector::copy(nloc, s_mat.p, inc, Sinv.data(), inc);
 
-        vector<int> ipiv(nloc, 0);
+        vector<int> ipiv(ModuleBase::lu_pivots(pv.nrow, pv.desc[4]), 0);
         int info = 0;
         const int one_int = 1;
         const std::complex<double> one_complex = {1.0, 0.0};
