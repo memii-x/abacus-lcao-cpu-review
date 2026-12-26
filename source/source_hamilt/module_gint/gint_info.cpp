@@ -1,3 +1,4 @@
+#include "grid_policy.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -208,36 +209,40 @@ void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int ste
 }
 #endif
 
-void GintInfo::prepare_scalar_grid(Grid_Driver& gd, int step, int first, int planes, int points)
+void GintInfo::prepare_grid(Grid_Driver& gd, int step, int first, int planes, int points, bool fft_owner)
 {
-    int enabled = !gamma_only_ && !use_gpu_ && nspin_ == 1 && exec_precision_ == GintPrecision::fp64;
+    const bool all = ModuleBase::cpu_scf_mode("on");
+    const bool local = all || ModuleBase::cpu_scf_mode("local");
+    const bool boxes = all || ModuleBase::cpu_scf_mode("boxes");
+    const auto policy = grid_policy(local, boxes, !use_gpu_, !gamma_only_, fft_owner);
+    plan_pending_ = policy.panels;
 #ifdef __MPI
-    Parallel_Reduce::reduce_min(enabled);
-#endif
-    if (!enabled)
-    {
-        std::printf("CPU_GRID balance=off panels=off reason=unsupported_geometry\n");
-        return;
-    }
-    plan_pending_ = !ModuleBase::cpu_scf_mode("boxes");
-#ifdef __MPI
-    // Ordinary LCAO diagonalization groups share one global FFT grid.
-    // Never use a diagonalization pool to exchange the integration boxes.
-    const auto pool = Parallel::ParaWorld::make_mpi("grid", MPI_COMM_WORLD);
-    int matched = !ModuleBase::cpu_scf_mode("local")
+    // Even an unrequested rank votes. No exchange is entered unless the
+    // world owns exactly one charge mesh, with all slabs accounted for.
+    int matched = policy.boxes
         && divide_info_->matches_fft(unitcell_info_->get_nmx(), unitcell_info_->get_nmy(),
                                      unitcell_info_->get_nmz(), first, planes, points);
     Parallel_Reduce::reduce_min(matched);
-    if (matched) { balance(pool, gd, step); }
-    else { std::printf("CPU_GRID balance=off reason=local_or_unmatched_fft rank=%d\n", pool.rank()); }
+    if (matched)
+    {
+        const auto world = Parallel::ParaWorld::make_mpi("grid", MPI_COMM_WORLD);
+        balance(world, gd, step);
+    }
+    else if (boxes || local)
+    {
+        std::printf("CPU_GRID balance=off reason=%s local_candidate=%d\n",
+                    boxes ? "geometry_or_rank_vote" : "not_requested", int(plan_pending_));
+    }
 #else
-    std::printf("CPU_GRID balance=off reason=serial\n");
+    if (boxes) { std::printf("CPU_GRID balance=off reason=serial\n"); }
 #endif
 }
 
 const ScalarGrid* GintInfo::scalar_grid(const HContainer<double>& bank)
 {
-    if (!scalar_ && !plan_pending_) { return nullptr; }
+    // A mixed-precision controller may switch between calls. Reuse the
+    // immutable geometry only when this particular contraction is fp64.
+    if (exec_precision_ != GintPrecision::fp64 || (!scalar_ && !plan_pending_)) { return nullptr; }
     if (bank.is_gamma_only() || !bank.get_wrapper() || bank.get_ijr_info() != ijr_info_)
     {
         std::printf("CPU_GRID panels=off reason=matrix_layout\n");

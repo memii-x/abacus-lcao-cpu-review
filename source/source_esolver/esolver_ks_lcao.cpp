@@ -1,4 +1,3 @@
-#include "source_base/cpu_scf.h"
 #include "source_base/parallel_reduce.h"
 #ifdef __MPI
 #include "source_base/module_parallel/para_world.h"
@@ -159,35 +158,18 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell& ucell, const int istep)
     const auto& input = *this->inp_;
     if (input.calculation == "scf" && input.esolver_type == "ksdft")
     {
-        // Native LCAO k groups apply only to diagonalization. The real
-        // grid must still cover a single FFT pool with scalar readers.
-        const bool scalar = input.basis_type == "lcao" && input.device == "cpu" && input.nspin == 1
-            && input.precision == "double" && input.gint_precision == "double"
-            && input.kpar == 1 && input.bndpar == 1 && !input.cal_stress && !input.rdmft
-            && !input.deepks_scf && !input.deepks_out_labels && !input.mixing_tau
-            && !input.mixing_dmr && !input.dft_plus_u && !XC_Functional::get_ked_flag() && !this->exx_info_.info_global.cal_exx;
-        const bool readers = !input.out_elf[0] && !input.out_ldos[0] && input.out_pchg.empty()
-            && input.out_wfc_norm.empty() && input.out_wfc_re_im.empty()
-            && !input.out_mat_dh[0] && !input.out_mat_dh_vl[0] && !input.out_mat_dh_vh[0]
-            && !input.out_mat_dh_vxc[0];
+        // LCAO diagonalization pools do not own the charge FFT. Use the
+        // actual charge layout after input normalization. Occupations, U,
+        // stress, SOC and optional outputs retain their usual readers.
         const auto& pw = *this->pw_rho;
-        const bool requested = ModuleBase::cpu_grid_requested();
-        int eligible = requested && scalar && readers && pw.nrxx == this->chr.nrxx;
 #ifdef __MPI
-        // Test the FFT ownership, independently of the diagonalization
-        // pools. All ranks vote, even if one process did not request it.
         const auto world = Parallel::ParaWorld::make_mpi("grid", MPI_COMM_WORLD);
-        eligible = eligible && pw.poolrank == world.rank() && pw.poolnproc == world.size();
-        Parallel_Reduce::reduce_min(eligible);
+        const bool fft_owner = pw.poolrank == world.rank() && pw.poolnproc == world.size()
+                               && pw.nrxx == this->chr.nrxx;
+#else
+        const bool fft_owner = false;
 #endif
-        if (eligible)
-        {
-            gint_info_->prepare_scalar_grid(this->gd, istep, pw.startz_current, pw.nplane, this->chr.nrxx);
-        }
-        else if (requested)
-        {
-            std::printf("CPU_GRID balance=off panels=off reason=unsupported_input_reader_or_rank_vote\n");
-        }
+        gint_info_->prepare_grid(this->gd, istep, pw.startz_current, pw.nplane, pw.nrxx, fft_owner);
     }
     ModuleGint::Gint::set_gint_info(gint_info_.get());
 

@@ -69,7 +69,7 @@ class GintInfo
     bool get_domag() const { return domag_; }
     bool use_gpu() const { return use_gpu_; }
     // Configure after the FFT geometry exists, before publishing the grid.
-    void prepare_scalar_grid(Grid_Driver& gd, int step, int first, int planes, int points);
+    void prepare_grid(Grid_Driver& gd, int step, int first, int planes, int points, bool fft_owner);
     const ScalarGrid* scalar_grid(const HContainer<double>& bank);
 #ifdef __MPI
     const DivideInfo* paired_grid() const;
