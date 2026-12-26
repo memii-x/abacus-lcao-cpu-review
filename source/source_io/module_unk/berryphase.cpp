@@ -26,7 +26,9 @@ berryphase::~berryphase()
 
 void berryphase::get_occupation_bands()
 {
-    double occupied_bands = static_cast<double>(PARAM.inp.nelec / ModuleBase::DEGSPIN);
+    const auto& input = PARAM.inp;
+    const bool spinor = input.basis_type == "lcao" && input.nspin == 4;
+    double occupied_bands = input.nelec / (spinor ? 1.0 : ModuleBase::DEGSPIN);
     if ((occupied_bands - std::floor(occupied_bands)) > 0.0)
     {
         occupied_bands = std::floor(occupied_bands) + 1.0;
@@ -233,6 +235,17 @@ double berryphase::stringPhase(const UnitCell& ucell,
     ModuleBase::Vector3<double> G(0.0, 0.0, 0.0);
     ModuleBase::Vector3<double> dk = kv.kvec_c[k_index[index_str][1]] - kv.kvec_c[k_index[index_str][0]];
 
+#ifdef __LCAO
+    // A one-point string closes across the Brillouin zone, not at dk=0.
+    if (paraV && nppstr == 2)
+    {
+        const ModuleBase::Vector3<double> axes[] = {
+            {ucell.G.e11, ucell.G.e12, ucell.G.e13},
+            {ucell.G.e21, ucell.G.e22, ucell.G.e23},
+            {ucell.G.e31, ucell.G.e32, ucell.G.e33}};
+        dk = axes[direction-1];
+    }
+#endif
     for (int k_start = 0; k_start < (nppstr - 1); k_start++)
     {
         ik_1 = k_index[index_str][k_start];
@@ -329,13 +342,7 @@ double berryphase::stringPhase(const UnitCell& ucell,
 #ifdef __LCAO
         else if (PARAM.inp.basis_type == "lcao")
         {
-            if (PARAM.inp.nspin != 4)
-            {
-                zeta = zeta * lcao_method.det_berryphase(ucell,ik_1, ik_2, dk, nbands, *(this->paraV), psi_in, kv);
-            }
-            else
-            {
-            }
+            zeta *= lcao_method.det_berryphase(ucell, ik_1, ik_2, dk, nbands, *paraV, psi_in, kv);
         }
 #endif
     }

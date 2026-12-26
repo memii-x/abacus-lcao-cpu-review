@@ -39,11 +39,13 @@ class LinkTable
     {
         using Key = std::array<double,6>;
         std::map<Key, int> slots;
-        if (ao.orb1_orb2_R.size() != std::size_t(n)) { return false; }
-        for (int i = 0; i < n; ++i)
+        const int npol = cell.get_npol();
+        const int spatial = n / npol;
+        if (ao.orb1_orb2_R.size() != std::size_t(spatial)) { return false; }
+        for (int i = 0; i < spatial; ++i)
         {
             const Vec tau = cell.atoms[ao.iw2it(cell, i)].tau[ao.iw2ia(cell, i)];
-            for (int j = 0; j < n; ++j)
+            for (int j = 0; j < spatial; ++j)
             {
                 const auto& images = ao.orb1_orb2_R[i][j];
                 const auto& s = ao.psi_psi[i][j];
@@ -56,7 +58,11 @@ class LinkTable
                     const Key key = {{v.x, v.y, v.z, tau.x, tau.y, tau.z}};
                     const auto slot = slots.emplace(key, int(phases.size()));
                     if (slot.second) { phases.push_back({v, tau, {}}); }
-                    terms.push_back({j*n+i, slot.first->second, s[h], r[h]});
+                    for (int spin = 0; spin < npol; ++spin)
+                    {
+                        const int index = (j*npol+spin)*n + i*npol+spin;
+                        terms.push_back({index, slot.first->second, s[h], r[h]});
+                    }
                 }
             }
         }
@@ -89,7 +95,8 @@ inline bool evaluate(const UnitCell& cell, const Parallel_Orbitals& pv, const ps
     MPI_Comm_size(pv.comm(), &ranks);
     MPI_Comm_compare(pv.comm(), DIAG_WORLD, &relation);
     const int count = int(strings.size());
-    int ready = ModuleBase::cpu_scf_mode("on") && (spins == 1 || spins == 2)
+    int ready = ModuleBase::cpu_scf_mode("on") && (spins == 1 || spins == 2 || spins == 4)
+             && cell.get_npol() == (spins == 4 ? 2 : 1)
              && relation != MPI_UNEQUAL && count >= ranks && links > 1 && occ > 0 && n >= occ && n <= 1024
              && pv.desc_wfc[2] == n && pv.desc_wfc[3] >= occ && pv.desc_wfc[4] == pv.desc[4]
              && pv.desc_wfc[5] == pv.desc[5] && pv.desc_wfc[6] == pv.desc[6] && pv.desc_wfc[7] == pv.desc[7]
