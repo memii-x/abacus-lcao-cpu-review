@@ -38,9 +38,10 @@ OMP_NUM_THREADS=2 bash tools/cpu_scf/check.sh ../build-cpu/abacus_basic_para ../
 **开关的含义**　`off` 关闭可选加速。LCAO 的 G² 分组、反向周期像的两个自旋指标转置、旋量轨道分布、分布式 LU 工作区、读档校验和静态极化修正始终生效。独立基线只修正球贝塞尔递推，因此 `off` 和 `base` 的源码及计时可以不同。对照须同时检查输出和路径。
 
 - [入口](../../source/source_esolver/lcao_grid.h)在普通 LCAO KS 每次建新几何时规划，SCF、NSCF、MD、结构优化和独立的 `get_wf`、`get_pchg` 使用当前网格。对角化池按实际 `CPU_DIAG` 核实。LCAO 用户的 `kpar` 会在读入后另存，对角化分组和电荷 FFT 的归属分别判断。
-- [积分分区](../../source/source_hamilt/module_gint/grid_boxes.h)按每块原子像轨道宽度平方估计工作量，依据分组人数切分，优先保留原有数据。CPU 使用未合并周期像的矩阵、FFT 分片与实际进程域相符、全员表决通过且估计峰值下降至少 15% 才重新分区。只改变局域积分工作归属。FFT 保留整个网格，势送到积分进程，密度、梯度和输出送回 FFT 进程。检查各进程 `CPU_GRID_BOX active`、`CPU_GRID_EXCHANGE` 和 `CPU_GRID_FORCE mapped`。自动分块不改变 FFT 尺寸，显式 bx、by、bz 优先。
+- [积分分区](../../source/source_hamilt/module_gint/grid_boxes.h)按每块原子像轨道宽度平方估计工作量，依据分组人数切分，优先保留原有数据。CPU 使用未合并周期像的矩阵、FFT 分片与实际进程域相符、全员表决通过且估计峰值下降至少 15% 才重新分区。只改变局域积分工作归属。FFT 保留整个网格，势送到积分进程，密度、梯度和输出送回 FFT 进程。检查各进程 `CPU_GRID_BOX active`、`CPU_GRID_EXCHANGE` 和 `CPU_GRID_FORCE mapped`。自动分块不改变 FFT 尺寸，显式 bx、by、bz 优先。`CPU_GRID_TILES` 报告原块和选定块。估算成本在相对舍入误差内相同时保留当前块，空层修复仍优先。
 - [局部缓存](../../source/source_hamilt/module_gint/scalar_grid.cpp)持有本次几何的轨道与索引，保留完整 R。密度用对角对称块及两倍非对角贡献，局域势按上三角与线程私有块归并。密度和势本身不跨调用缓存。当前收缩为双精度、矩阵布局相符、有轨道支撑、工作区可用才用缓存。进程内估算上限 512 MiB。未重分区时仍可命中。看 `CPU_GRID_CALL density=panels` 与 `potential=panels`。Gamma-only 已折叠晶格像，使用原算法。
-- [力](../../source/source_hamilt/module_gint/gint_fvl.cpp)保留独立的四点值和导数插值。力与应力同时请求时合并收缩。非局域实投影的批量力核只处理不带应力的非旋量力，其他组合仍计算完整力和应力。倒空间力借用当前结构因子前检查单位谐波、G 和几何，一项失败可直接算正弦余弦。检查 `CPU_GRID_FORCE shells`、`CPU_PROJECTORS`、`CPU_FORCE phases`。
+- [密度矩阵变换](../../source/source_estate/module_dm/dmr_phases.h)在一次变换内按线程保存用到的有符号周期像相位。每个槽核对三个整数，碰撞时重算。单 k 请求只构造该列。按进程分配 8 MiB 预算，容量不足、单个原子对或有附加相位时使用直接计算。`CPU_DMR` 的 hits 和 misses 仅统计经过缓存的查询。
+- [力](../../source/source_hamilt/module_gint/gint_fvl.cpp)保留独立的四点值和导数插值。力与应力同时请求时合并收缩。非局域实投影的批量力核只处理不带应力的非旋量力，其他组合仍计算完整力和应力。倒空间力借用当前结构因子前检查晶格、原子位置、单位谐波、整数 Miller 指标与 G。点积按各乘积绝对值之和估计末位舍入，非有限或不一致时直接算正弦余弦。检查 `CPU_GRID_FORCE shells`、`CPU_PROJECTORS`、`CPU_FORCE phases`。
 - [其他算符](../../source/source_estate/module_charge/xc_grid_share.h)按本次输入挑选。PBE 点核核对泛函，梯度配对另查精度、网格和 G 与 −G 闭合。独立 XC 调用无需预存 Hartree 谱。FFT 共享转置要求一个节点和兼容的双精度电荷网格，首次正反各对照原生转置。分别查看 `CPU_XC`、`CPU_FFT_EXCHANGE`、`CPU_FFT executing=lines`、`CPU_TWO_CENTER`、`CPU_POSITION`。位置矩阵需单独请求 `out_mat_r`。
 - [读写](../../source/source_estate/module_charge/chg_rhog_io.cpp)保留原记录顺序。二进制 NAO 波函数按带写，电荷按窗口汇集，复写同一文件会逐值核对 Miller 指标。复数载荷接收窗口至多 16 MiB。读取先校验全档，再交付本地分量。二进制不可用时沿用 cube 备选，找不到有效电荷时 `init_chg file` 报错，`auto` 可转原子初始化。旧的一通道档直接读到双通道时第一分量保留、第二分量补零。模拟非磁态的共线对照须准备自旋各半的双通道档。
 - [静态极化](../../source/source_io/module_unk/berry_strings.h)沿用一阶位置矩，要求完整网格且每个自旋通道在所有 k 上的占据子空间维数相同。自旋间维数可不同，先乘同一横向串的两自旋行列式。四分量沿两个自旋分量展开同一空间算符。适配的短串才切到本地线性代数，内存、布局、串数或数值条件不合则集体回到分布式计算。单点串跨一个倒格矢。奇异或分数占据时不报告正常极化。查 `CPU_BERRY occupied` 和 `local_strings`。
@@ -59,7 +60,7 @@ OMP_NUM_THREADS=2 bash tools/cpu_scf/check.sh ../build-cpu/abacus_basic_para ../
 
 ### 逐模块审查
 
-[按模块拆开的分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 `985dd60` 为基线。每个链接显示一个模块的最终文件差异。跨模块接口按下表归组，单个中间提交可能依赖后续文件。请以完整分支编译和运行。主分支保留原开发历史。
+[按模块拆开的分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 `985dd60` 为基线。各模块首次差异和后续修正分列，链接指向独立提交。跨模块接口按下表归组，单个中间提交可能依赖后续文件。请以完整分支编译和运行。主分支保留原开发历史。
 
 | 主题 | 差异 |
 |---|---|
@@ -86,6 +87,9 @@ OMP_NUM_THREADS=2 bash tools/cpu_scf/check.sh ../build-cpu/abacus_basic_para ../
 | 交换关联点核和非共线梯度 | [49488c74](https://github.com/memii-x/abacus-lcao-cpu-review/commit/49488c741e22e2988b8bdb284fae162c2c70428a) |
 | 倒空间力 | [00f80e26](https://github.com/memii-x/abacus-lcao-cpu-review/commit/00f80e26c25da1b8280698d48b22ccb5cf0b8b12) |
 | 整带二进制波函数 | [19c1cd36](https://github.com/memii-x/abacus-lcao-cpu-review/commit/19c1cd3624c2fab14f80c5714686d931b804cc18) |
+| 分块成本平局修正 | [92cb98d2](https://github.com/memii-x/abacus-lcao-cpu-review/commit/92cb98d2b14098ce684a1c84511ab4912c6da2b8) |
+| 密度矩阵按需计算周期像相位 | [a4c0f371](https://github.com/memii-x/abacus-lcao-cpu-review/commit/a4c0f3714705777a6c6c30ea8c70e221959d4723) |
+| 倒空间力相位校验及分块、相位边界单测 | [b61da10e](https://github.com/memii-x/abacus-lcao-cpu-review/commit/b61da10ec9a219ba43c4d0a6dc52de880b15da1b) |
 | 静态 Berry 极化 | [7383c423](https://github.com/memii-x/abacus-lcao-cpu-review/commit/7383c42306dea7544e56c4f01d09c6736c5b8ec6) |
 
 ## 3. 历史小算例对照
