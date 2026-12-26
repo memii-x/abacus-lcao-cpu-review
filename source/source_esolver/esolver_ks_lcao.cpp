@@ -153,8 +153,9 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell& ucell, const int istep)
         PARAM.globalv.domag,
         this->inp_->device == "gpu",
         this->inp_->nstream));
-    const auto& input = *this->inp_;
-    if (input.calculation == "scf" && input.esolver_type == "ksdft")
+    // GintInfo owns a single geometry. Replan with the new search result
+    // before publishing it to any ordinary KS reader, including MD and NSCF.
+    if (this->inp_->esolver_type == "ksdft")
     {
         prepare_lcao_grid(*gint_info_, this->gd, istep, *this->pw_rho, this->chr.nrxx);
     }

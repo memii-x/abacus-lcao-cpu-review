@@ -45,8 +45,6 @@ struct GridBox
     }
 };
 
-using FourBoxes = std::array<GridBox, 4>;
-
 // Local integration boxes. The FFT still owns its original z slabs.
 // A summed volume table makes each trial cut independent of the mesh volume.
 class GridCuts
@@ -72,59 +70,9 @@ class GridCuts
         }
     }
 
-    bool plan(FourBoxes& fft, FourBoxes& grid) const
-    {
-        const int nz = domain_.hi[2];
-        const auto first = [nz](int r) { return r * (nz / 4) + std::min(r, nz % 4); };
-        double peak = 0.0;
-        for (int r = 0; r < 4; ++r)
-        {
-            fft[r] = domain_;
-            fft[r].lo[2] = first(r);
-            fft[r].hi[2] = first(r + 1);
-            peak = std::max(peak, cost(fft[r]));
-        }
-        if (!peak) { return false; }
-        GridBox active = domain_;
-        while (!cost(slice(active, 2, active.lo[2] + 1, true))) { ++active.lo[2]; }
-        while (!cost(slice(active, 2, active.hi[2] - 1, false))) { --active.hi[2]; }
-        long long retained = -1;
-        for (int d = 2; d >= 0; --d)
-        {
-            for (int k = active.lo[d] + 1; k < active.hi[d]; ++k)
-            {
-                FourBoxes boxes;
-                const double a = bisect(slice(active, d, k, true), boxes[0], boxes[1]);
-                const double b = bisect(slice(active, d, k, false), boxes[2], boxes[3]);
-                const double load = std::max(a, b);
-                if (!a || !b || load > peak || (load == peak && retained < 0)) { continue; }
-                int order[4] = {0, 1, 2, 3};
-                do
-                {
-                    long long kept = 0;
-                    for (int r = 0; r < 4; ++r) { kept += fft[r].overlap(boxes[order[r]]).volume(); }
-                    if (load == peak && kept <= retained) { continue; }
-                    peak = load;
-                    retained = kept;
-                    for (int r = 0; r < 4; ++r) { grid[r] = boxes[order[r]]; }
-                } while (std::next_permutation(order, order + 4));
-            }
-        }
-        return retained >= 0;
-    }
-
     // Split work in proportion to the number of owners on either side.
     bool plan(int ranks, std::vector<GridBox>& fft, std::vector<GridBox>& grid) const
     {
-        if (ranks == 4)
-        {
-            FourBoxes src;
-            FourBoxes dst;
-            if (!plan(src, dst)) { return false; }
-            fft.assign(src.begin(), src.end());
-            grid.assign(dst.begin(), dst.end());
-            return true;
-        }
         const int nz = domain_.hi[2];
         if (ranks < 2 || nz < ranks) { return false; }
         fft.assign(ranks, domain_);
@@ -283,11 +231,6 @@ class GridCuts
         if (left) { box.hi[d] = k; }
         else { box.lo[d] = k; }
         return box;
-    }
-
-    double bisect(const GridBox& box, GridBox& left, GridBox& right) const
-    {
-        return weighted_cut(box, left, right, 2);
     }
 
     double weighted_cut(const GridBox& box, GridBox& left, GridBox& right, int parts) const
