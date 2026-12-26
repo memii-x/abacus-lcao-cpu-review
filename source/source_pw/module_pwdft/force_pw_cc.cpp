@@ -1,8 +1,6 @@
 #include "source_base/cpu_scf.h"
 #include "force_phases.h"
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include "force_cc_threads.h"
 #include "force_pw.h"
 #include "source_estate/module_charge/radial_table.h"
 #include "stress_func.h"
@@ -190,6 +188,7 @@ void Forces<FPTYPE, Device>::cal_force_cc_phased(ModuleBase::matrix& forcecc,
     const bool reuse = this->device == base_device::CpuDevice && module_charge::radial::requested(*rho_basis);
 #ifdef _OPENMP
     const bool split_atoms = ModuleBase::cpu_scf_mode("on") && !omp_in_parallel();
+    const int capacity = omp_get_max_threads();
 #endif
     for (int it = 0; it < ucell_in.ntype; ++it)
     {
@@ -230,7 +229,8 @@ void Forces<FPTYPE, Device>::cal_force_cc_phased(ModuleBase::matrix& forcecc,
             } else {
                 // Each atom owns one force row; keep its G sum in the original order.
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(split_atoms)
+                const int workers = ModulePW::core_force_threads(ucell_in.atoms[it].na, capacity, split_atoms);
+#pragma omp parallel for schedule(static) if(workers > 1) num_threads(workers)
 #endif
                 for(int ia = 0; ia < ucell_in.atoms[it].na; ia++)
                 {
