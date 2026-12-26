@@ -88,6 +88,28 @@ TEST(GridCost, MeetingTheFlopTargetDoesNotPayForReplicatedStorage)
     EXPECT_GT(larger.difference(native), 0);
 }
 
+TEST(GridCost, AggregatePressureAtEqualPeakTraffic)
+{
+    GridLoad owner;
+    owner.orbitals = 30000;
+    owner.products = 900000;
+    owner.calls = 900;
+    GridLoad mostly_local = owner;
+    GridLoad remote = owner;
+    remote.wire = 4096;
+    remote.peers = 1;
+    GridCost few;
+    GridCost many;
+    for (int i = 0; i < 4; ++i)
+    {
+        few.add(i < 2 ? remote : mostly_local, 4, 2);
+        many.add(remote, 4, 2);
+    }
+    EXPECT_DOUBLE_EQ(few.exchange, many.exchange);
+    EXPECT_GT(many.streaming, few.streaming);
+    EXPECT_GT(many.difference(few), 0);
+}
+
 TEST(GridCost, EmptyOwnersAndInvalidEstimates)
 {
     GridCost native;

@@ -69,18 +69,20 @@ void GridCost::add(const GridLoad& load, int ranks, int workers)
     constexpr double startup = 4096.0 / sizeof(double);
     const double traffic = load.copies + 2.0 * (load.wire + startup * load.peers);
     exchange = std::max(exchange, traffic);
+    total_exchange_ += traffic;
     sent_received += load.wire;
 
     // Bandwidth limit, in double slots. Both the weighted orbitals and
     // the contracted density have a read, a write and two operand reads.
-    // Sequential exchange is paid only once, with both directions.
+    // Aggregate contention matters even if the worst peer barely changes.
+    // The same peak-plus-mean convention applies to the matrix transfers.
     peak_orbitals_ = std::max(peak_orbitals_, load.orbitals);
-    streaming = 8.0 * peak_orbitals_ + matrix / line + 2.0 * exchange;
+    streaming = 8.0 * peak_orbitals_ + matrix / line + 2.0 * (exchange + total_exchange_ / ranks);
 }
 
 double GridCost::difference(const GridCost& native) const
 {
-    // A cut must pay in both the long- and short-product limits. A draw,
+    // Require savings in each supported cost model. A draw,
     // including roundoff at the scale of the scores, preserves ownership.
     const double extra = (matrix - native.matrix) + (exchange - native.exchange);
     double cost = std::max(arithmetic - native.arithmetic, dispatch - native.dispatch) + extra;

@@ -57,6 +57,7 @@ struct GridCost
     double peak_orbitals_ = 0;
     double peak_matrix_ = 0;
     double total_matrix_ = 0;
+    double total_exchange_ = 0;
 };
 } // namespace ModuleGint
 #endif
