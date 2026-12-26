@@ -1,3 +1,7 @@
+#include "source_basis/module_pw/stick_scope.h"
+#include "source_base/module_device/device.h"
+#include "source_base/cpu_scf.h"
+#include "source_base/module_parallel/para_mpi_func.h"
 #include "esolver_ks.h"
 #include "source_base/timer_wrapper.h"
 
@@ -169,6 +173,29 @@ void ESolver_KS::hamilt2rho(UnitCell& ucell, const int istep, const int iter, co
     }
 }
 
+namespace
+{
+const ModulePW::PW_Basis* shared_charge_grid(const ModulePW::PW_Basis* pw)
+{
+#if defined(__linux__) && defined(__MPI)
+    if (!pw || pw->poolnproc < 2 || pw->pool_world == MPI_COMM_NULL) { return nullptr; }
+    const auto world = Parallel::ParaWorld::make_mpi("charge FFT", pw->pool_world);
+    int unavailable = !ModuleBase::cpu_scf_mode("on") || pw->gamma_only
+                      || pw->get_device() != "cpu" || pw->get_precision() != "double"
+                      || !pw->nst_per || !pw->istot2ixy || !pw->numz || pw->nst <= 0 || pw->nplane <= 0
+                      || pw->poolrank != world.rank() || pw->poolnproc != world.size();
+    Parallel::reduce_all(unavailable, world);
+    if (unavailable) { return nullptr; }
+    // Each node contributes exactly one local rank zero.
+    const int local_rank = base_device::information::get_node_rank_with_mpi_shared(pw->pool_world);
+    int nodes = local_rank == 0;
+    Parallel::reduce_all(nodes, world);
+    if (nodes == 1) { return pw; }
+#endif
+    return nullptr;
+}
+} // namespace
+
 void ESolver_KS::runner(BaseCell& basecell, const int istep)
 {
     basecell.require_kind(BaseCell::Kind::unitcell, __FUNCTION__);
@@ -179,6 +206,8 @@ void ESolver_KS::runner(BaseCell& basecell, const int istep)
 
     // 1) before_scf (electronic iteration loops)
     this->before_scf(ucell, istep);
+    const auto* charge_grid = shared_charge_grid(this->pw_rhod);
+    ModulePW::StickScope transposes(charge_grid);
     ModuleBase::GlobalFunc::DONE(GlobalV::ofs_running, "INIT SCF");
 
     // 2) SCF iterations
