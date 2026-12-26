@@ -30,11 +30,33 @@ def check_paths(log, directory, case, mode, steps):
                 for line in log.splitlines() if token + " " in line]
 
     boxes = records("CPU_GRID_BOX")
-    mapped = mode in ("boxes", "on") and case == "sheet32"
-    if mode in ("boxes", "on"):
+    columns = sorted(records("CPU_GRID_COLUMNS"), key=lambda cut: int(cut["rank"]))
+    mapped = mode in ("boxes", "on")
+    if mapped:
         require(sorted(int(b["rank"]) for b in boxes) == list(range(4))
-                and all(int(b["active"]) == mapped and b["failed"] == "0" for b in boxes),
+                and all(b["active"] == "1" and b["failed"] == "0" for b in boxes),
                 directory, "unexpected integration partition")
+        for name in ("hits", "images", "work"):
+            old = [int(box["old_" + name]) for box in boxes]
+            new = [int(box["new_" + name]) for box in boxes]
+            require(sum(old) == sum(new), directory, "inconsistent grid " + name)
+            if name == "work":
+                require(max(new) < max(old), directory, "no peak reduction")
+    if mapped and case == "si32":
+        # The dense bulk fixture covers every y column. Adjacent ranks can
+        # store the same boundary plane, but must integrate disjoint columns.
+        require([int(cut["rank"]) for cut in columns] == list(range(4)),
+                directory, "missing boundary column owners")
+        by_rank = sorted(boxes, key=lambda box: int(box["rank"]))
+        begin = 0
+        for cut, box in zip(columns, by_rank):
+            end = int(cut["past"])
+            require(int(cut["first"]) == begin and end > begin
+                    and (end - begin) * int(box["y_count"]) == int(box["new_hits"]),
+                    directory, "missing or duplicated columns")
+            begin = end
+    else:
+        require(not columns, directory, "unexpected boundary split")
     exchanges = records("CPU_GRID_EXCHANGE")
     expected = 4 if mapped else 0
     require(sorted(int(x["rank"]) for x in exchanges) == list(range(expected))
