@@ -25,8 +25,10 @@
 程序保留原有的 FFT 分区，在网格初始化时单独确定积分分区。主要步骤如下。
 
 1. [估算积分工作量](../../source/source_hamilt/module_gint/grid_boxes.h)。局部矩阵乘法的规模取决于轨道对数量。程序以网格块内的轨道数（含周期像）的平方估算该块的工作量。
-2. [选择积分分区](../../source/source_hamilt/module_gint/gint_info.cpp)。各进程共同检查 FFT 分区与实际数据分布是否一致。只有全部进程满足交换条件，且预计最大进程负载至少下降 15% 时，程序才考虑重新分区。实际耗时还取决于通信开销。
+2. [选择积分分区](../../source/source_hamilt/module_gint/gint_info.cpp)。各进程共同检查 FFT 分区与实际数据分布是否一致。只有全部进程满足交换条件，程序才会比较[预计节省的积分工作量与数据交换代价](../../source/source_hamilt/module_gint/grid_boxes.h)。若保留原分区，程序直接沿用已有的轨道覆盖统计。若改变分区，各进程还要共同核对每个网格块的轨道覆盖情况。
 3. [交换网格数据](../../source/source_hamilt/module_gint/divide_info.cpp)。每轮自洽中，负责 FFT 的进程将局域势发送到相应的积分进程。积分完成后，程序按原 FFT 分区回传密度、梯度及用于输出的网格数据。
+
+原判据要求最大进程负载至少下降 15%。现按每块轨道数的平方累计工作量，并根据 FFT 区域与积分区域的交叠，分别估计打包、解包和跨进程传输的数据量。最大进程负载的降幅应达到 15% 乘以跨进程收发量峰值与打包、解包总量峰值之比。程序还按每次复制各需一次读和一次写估算开销。若预计节省的工作量不足以覆盖这些操作，就保留原分区。两项估算均用于选取分区，实际用时还取决于硬件与进程布局。
 
 `kpar` 控制 LCAO 对角化的 k 点分组。[网格初始化](../../source/source_esolver/lcao_grid.h)依据各进程实际持有的电荷网格判断能否重分区。SCF、NSCF、MD 和结构优化在每次建立新结构时重新判断，`get_wf` 和 `get_pchg` 使用各自的输出网格。
 
@@ -69,19 +71,19 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 | 模块 | 改动 | 提交 |
 |---|---|---|
 | 格点积分 | 在同一结构下复用轨道值，用局部矩阵乘法计算密度和势矩阵 | [99005d97](https://github.com/memii-x/abacus-lcao-cpu-review/commit/99005d97663fb21135fba62e75f041284768bb81) |
-| 格点积分 | 按轨道对的数量划分积分区域，负责积分的进程与 FFT 进程交换数据 | [4178e176](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a) |
+| 格点积分 | 按轨道对的数量划分积分区域，负责积分的进程与 FFT 进程交换数据 | [4178e176](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a) · [计入打包与通信开销](https://github.com/memii-x/abacus-lcao-cpu-review/commit/40527ca246d6456b6cb4442a840617666f76f0b5) |
 | 格点积分 | 对倒空间的 G² 分组，并按网格尺寸选择积分块大小 | [ebcf38a4](https://github.com/memii-x/abacus-lcao-cpu-review/commit/ebcf38a4c94e923c7a2d3a1138c5ff19bbcfe787) · [分块成本相同时保留原块](https://github.com/memii-x/abacus-lcao-cpu-review/commit/92cb98d2b14098ce684a1c84511ab4912c6da2b8) |
 | 格点积分 | 按自旋分量处理密度矩阵，调整格点求力和输出时的数据传递 | [d7f3b8c5](https://github.com/memii-x/abacus-lcao-cpu-review/commit/d7f3b8c5841ff153f95572aa0d90f041747820d0) |
 | 格点积分 | 为 KS 计算、实空间波函数和分波电荷准备对应的网格 | [8ac512fb](https://github.com/memii-x/abacus-lcao-cpu-review/commit/8ac512fbad5cdc69694264124ae5f547e2b2b995) |
 | 密度矩阵 | 把各 k 点的密度矩阵变换到实空间 | [0ca5ba2c](https://github.com/memii-x/abacus-lcao-cpu-review/commit/0ca5ba2c1c3ad081ab515a97cfd9f5eb7e9c11af) · [按需复用周期像相位](https://github.com/memii-x/abacus-lcao-cpu-review/commit/a4c0f3714705777a6c6c30ea8c70e221959d4723) |
-| FFT | 把多条一维 FFT 合成一批执行 | [deb4fa6e](https://github.com/memii-x/abacus-lcao-cpu-review/commit/deb4fa6e928bbcacc9ada2259c1529d9626ff070) |
+| FFT | 把多条一维 FFT 合成一批执行 | [deb4fa6e](https://github.com/memii-x/abacus-lcao-cpu-review/commit/deb4fa6e928bbcacc9ada2259c1529d9626ff070) · [根据线长、条数和线程数选择批宽](https://github.com/memii-x/abacus-lcao-cpu-review/commit/8129b3a09da298dca61c0180a78b6c08d817b45c) |
 | FFT | 同一节点的进程用共享内存交换 FFT 数据 | [f1581405](https://github.com/memii-x/abacus-lcao-cpu-review/commit/f1581405771dc7473ffdc3e35a9eb0888b4cb778) |
 | 有效势 | 计算 Hartree 势和密度梯度时复用已有的密度频谱 | [e8d2c30d](https://github.com/memii-x/abacus-lcao-cpu-review/commit/e8d2c30de4c3bfc01067a67a952f30070c8164ab) |
 | 有效势 | 合并 PBE 的逐点计算，非共线梯度中将两个实数场合并为一次复数 FFT | [49488c74](https://github.com/memii-x/abacus-lcao-cpu-review/commit/49488c741e22e2988b8bdb284fae162c2c70428a) |
 | 双中心积分 | 在不同磁量子数之间复用径向插值，跳过系数为零的角动量组合 | [0b6105da](https://github.com/memii-x/abacus-lcao-cpu-review/commit/0b6105daad63e1fe72a2bffee281b288f9531d63) |
 | 位置矩阵 | 分批建立位置算符的径向积分表，复用角向计算 | [8d2082a8](https://github.com/memii-x/abacus-lcao-cpu-review/commit/8d2082a8a7f3acdbb30e60f28020c080be2138d3) |
 | 非局域赝势 | 把投影及其导数组织成矩阵乘法 | [9ea57d24](https://github.com/memii-x/abacus-lcao-cpu-review/commit/9ea57d247d7fed6dfdeba6c65fad27dd4c0c674a) |
-| 原子力 | 计算倒空间力时复用结构因子中的相位 | [00f80e26](https://github.com/memii-x/abacus-lcao-cpu-review/commit/00f80e26c25da1b8280698d48b22ccb5cf0b8b12) · [校验晶格、原子位置和 G 向量](https://github.com/memii-x/abacus-lcao-cpu-review/commit/b61da10ec9a219ba43c4d0a6dc52de880b15da1b) |
+| 原子力 | 计算倒空间力时复用结构因子中的相位 | [00f80e26](https://github.com/memii-x/abacus-lcao-cpu-review/commit/00f80e26c25da1b8280698d48b22ccb5cf0b8b12) · [校验晶格、原子位置和 G 向量](https://github.com/memii-x/abacus-lcao-cpu-review/commit/b61da10ec9a219ba43c4d0a6dc52de880b15da1b) · [估算相位复用代价](https://github.com/memii-x/abacus-lcao-cpu-review/commit/cd8b165c366600ed520ff6ba371bb192ea369217) · [按原子数分配芯电荷力线程](https://github.com/memii-x/abacus-lcao-cpu-review/commit/1616d20ce095556761d19e41f8f57e4ea1bb0445) |
 | 初始化 | 复用原子电荷和芯电荷的径向变换结果 | [c5a46790](https://github.com/memii-x/abacus-lcao-cpu-review/commit/c5a46790edaff998f81530b933d2e44f8c05479b) |
 | 初始化 | 做单点 SCF 时跳过用不到的离子步电荷外推历史 | [9c5d692b](https://github.com/memii-x/abacus-lcao-cpu-review/commit/9c5d692b91c6f4ca076f462a33a868e193e8c281) |
 | 初始化 | 按固定顺序生成原子邻接表 | [74265c9d](https://github.com/memii-x/abacus-lcao-cpu-review/commit/74265c9d2f2d4b07278c8c7ebe0d47c076c48c05) |
@@ -102,11 +104,15 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 
 [格点求力](../../source/source_hamilt/module_gint/gint_fvl.cpp)保留对轨道值和导数各自的四点插值。同时计算原子力和应力时，二者共用一次矩阵收缩。非局域实投影的批量求力仅用于不计算应力的非旋量体系。其他组合按原方法计算所需的力和应力。
 
-倒空间力可以复用结构因子中的相位。程序会核对晶格、原子位置、单位谐波、整数 Miller 指标和 G 向量。比较点积时，舍入误差的容许范围由各乘积绝对值之和决定。如果数据不匹配或出现非有限值，程序直接计算正弦和余弦。相关日志标识为 `CPU_GRID_FORCE shells`、`CPU_PROJECTORS` 和 `CPU_FORCE phases`。
+计算倒空间力时，程序根据本进程的 G 向量数、原子数、需要芯电荷修正的原子数以及自洽修正项，估算直接计算正弦、余弦的次数。只有预计计算量超过检查 G 向量和三个方向相位表的工作量，才尝试复用结构因子中的相位。程序会核对晶格、原子位置、单位谐波、整数 Miller 指标和 G 向量。比较点积时，舍入误差的容许范围由各乘积绝对值之和决定。如果数据不匹配或出现非有限值，程序直接计算正弦和余弦。相关日志标识为 `CPU_GRID_FORCE shells`、`CPU_PROJECTORS` 和 `CPU_FORCE phases`。
+
+`CPU_FORCE` 的 `reason=bound` 表示已复用，`direct_cost` 表示选择直接计算，`unavailable` 表示校验或工作区条件不满足。`core_atoms` 是需要非线性芯电荷修正的原子总数。每种元素的芯电荷力分别按原子分配线程，线程数不超过该元素的原子数。只有一个原子或已在并行区时按串行计算。每个原子内部的 G 向量求和顺序保持不变。这项选择与能否复用相位无关。
 
 ### 交换关联、FFT 和位置矩阵
 
 [PBE 逐点计算和梯度变换](../../source/source_estate/module_charge/xc_grid_share.h)分别判断。前者检查泛函类型，后者检查精度、网格及 G 与 −G 的配对关系。独立计算交换关联势时，两个实数场的配对变换无需预存 Hartree 频谱。
+
+[本地一维 FFT](../../source/source_base/module_fft/fft_line_batch.h) 分别为 x、z 方向选择批宽。程序用条数 × 线长 × log₂(线长) 估算工作量，低于 8192 或原先只需一批时沿用完整的 FFT 计划。工作量较大但末批较短时，按线程数均分并将批宽向上取为 4 的倍数，保持复数数组的对齐方式。批次数充足时保留原批宽。`CPU_FFT_PLAN` 的 `xwidth` 或 `zwidth` 为 0 表示该方向沿用原计划。`CPU_FFT executing=lines` 表示实际执行了分批变换。
 
 FFT 共享内存转置要求参与进程在同一节点上，且双精度电荷网格布局相容。首次使用时，正反两个方向各与原转置核对一次。相关日志有 `CPU_XC`、`CPU_FFT_EXCHANGE`、`CPU_FFT executing=lines` 和 `CPU_TWO_CENTER`。启用 `out_mat_r` 后，可通过 `CPU_POSITION` 检查位置矩阵的计算。
 

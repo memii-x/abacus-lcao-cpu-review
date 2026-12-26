@@ -26,7 +26,7 @@ export ABACUS_CPU_SCF=on
 
 ### [MPI 积分负载均衡](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a)（`boxes`）
 
-程序根据各网格块内的轨道数估算积分工作量，在保留 FFT 网格分区的前提下调整各进程负责的积分区域。
+程序根据各网格块内的轨道数估算积分工作量，再结合打包、解包和跨进程传输的数据量，判断是否调整各进程负责的积分区域。FFT 网格分区保持不变。
 
 以单层硅烯为例，原分区将网格点均分给 4 个 MPI 进程，其中 2 个进程仅覆盖真空区域。重新分区后，4 个进程均参与积分。体相硅的积分负载已较均衡，因此保留原分区。
 
@@ -39,7 +39,7 @@ export ABACUS_CPU_SCF=on
 
 **测试对象为非自旋极化的单点 SCF（`calculation scf`、`nspin=1`）。** 两个算例均从原子电荷开始自洽，收敛后计算原子力并写出电荷存档。未计算应力、静态极化或实时响应，未输出位置矩阵和波函数。
 
-下表为 WSL 环境下两轮测试的平均用时。两版均使用 4 个 MPI 进程，每进程 2 个 OpenMP 线程，`kpar=2`。箭头两侧依次为基线版和优化版（`on`）的用时。
+下表保留[基线版 `985dd60` 与优化版 `7529b9e` 的两轮平均用时](tools/cpu_scf/bench32/README.md#参考数据)，测试在 WSL 环境中完成。两版均使用 4 个 MPI 进程，每进程 2 个 OpenMP 线程，`kpar=2`。箭头两侧依次为基线版和优化版（`on`）的用时。
 
 | 32 原子算例 | 格点积分用时 | 格点加速 | 整次用时 | 整体加速 |
 |---|---:|---:|---:|---:|
@@ -47,6 +47,17 @@ export ABACUS_CPU_SCF=on
 | 单层硅烯 | 6.225 → 2.690 秒 | 2.31× | 17.991 → 13.760 秒 | 1.31× |
 
 格点积分用时为密度重建和局域势积分的累计用时。整次计算从 MPI 启动计至进程退出，还包括初始化、对角化、求力和文件读写。两版采用相同的对角化算法，体相硅均经 13 轮自洽收敛，单层硅烯均为 19 轮。
+
+### 更新计算任务分配策略后的复测
+
+本次调整了 MPI 积分分区的代价估算、本地一维 FFT 的批宽、倒空间力的相位复用条件和芯电荷力的线程数。下表比较[调整前](https://github.com/memii-x/abacus-lcao-cpu-review/tree/2a79f01d006ec5c41a477728bf5b429e67fd850f)与[调整后](https://github.com/memii-x/abacus-lcao-cpu-review/tree/ffbcfbea086bf33e656a2cfa5d4d9dbec82e803f)的两个版本，均设置 `ABACUS_CPU_SCF=on`，沿用上述输入与并行配置，每版每例各运行一次。
+
+| 32 原子算例 | 格点积分用时（秒） | 整次用时（秒） | 自洽轮数 |
+|---|---:|---:|---:|
+| 体相硅 | 5.06 → 5.02 | 11.133 → 11.057 | 13 |
+| 单层硅烯 | 2.77 → 2.87 | 14.235 → 14.520 | 19 |
+
+两版在这两个算例中选择了相同的积分分区和 FFT 批宽，计算倒空间力时均复用了相位。所用赝势没有非线性芯电荷修正。单次用时有升有降，无法据此判定四项改动的稳定收益。[逐项核对与数值误差](tools/cpu_scf/bench32/README.md#计算任务分配策略复测)
 
 ## 两组 SCF 算例的覆盖范围
 
@@ -110,7 +121,7 @@ cat ../cpu32/results/summary.md
 
 测试脚本采用固定的并行布局，便于复现。实际计算可根据体系规模和硬件配置调整进程数与线程数。小规模验证可使用 [Si 和 CO 算例](docs/developers_guide/cpu_scf.md#快速编译与小算例验证)。
 
-[分项计时](tools/cpu_scf/bench32/README.md#各项用时) · [20 次运行记录](tools/cpu_scf/bench32/measured.csv) · [运行日志说明](docs/developers_guide/cpu_scf.md#优化选项与运行日志)
+[分项计时](tools/cpu_scf/bench32/README.md#各项用时) · [原 20 次运行记录](tools/cpu_scf/bench32/measured.csv) · [本次 4 次复测记录](tools/cpu_scf/bench32/workload.csv) · [运行日志说明](docs/developers_guide/cpu_scf.md#优化选项与运行日志)
 
 ---
 
