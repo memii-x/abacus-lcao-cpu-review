@@ -26,7 +26,6 @@ class Center2_Orb::Orb11
 
     void init_radial_table();
     void init_radial_table(const std::set<size_t>& radials); // unit: Bohr/MOT.dr
-    void prepare_radial_table_tasks(std::vector<Center2_Orb::RadialTableTask>& tasks);
 
     double cal_overlap(const ModuleBase::Vector3<double>& RA,
                        const ModuleBase::Vector3<double>& RB, // unit: Bohr
@@ -39,18 +38,7 @@ class Center2_Orb::Orb11
         const int& mA,
         const int& mB) const;
 
-    ModuleBase::Vector3<double> cal_overlap_interpolant_gradient(const ModuleBase::Vector3<double>& RA,
-                                                                const ModuleBase::Vector3<double>& RB,
-                                                                int mA,
-                                                                int mB) const;
-
   private:
-    ModuleBase::Vector3<double> cal_grad_overlap_impl(const ModuleBase::Vector3<double>& RA,
-                                                     const ModuleBase::Vector3<double>& RB,
-                                                     int mA,
-                                                     int mB,
-                                                     bool differentiate_interpolant) const;
-
     const Numerical_Orbital_Lm& nA;
     const Numerical_Orbital_Lm& nB;
 

@@ -1,0 +1,221 @@
+#include "ctrl_output_fp.h" // use ctrl_output_fp()
+#include "../module_output/cube_io.h" // use write_vdata_palgrid
+#include "../module_dipole/dipole_io.h" // use write_dipole
+#include "source_estate/module_charge/chg_symm.h" // use module_charge::cal_rhog_symm
+#include "source_hamilt/module_xc/xc_functional.h"    // use XC_Functional
+#include "source_estate/write_elecstat_pot.h" // use write_elecstat_pot
+#include "source_io/module_elf/write_elf.h"
+#include "source_io/module_parameter/input_parameter.h" // use Input_para
+
+#ifdef __LIBXC
+#include "source_io/module_chgpot/write_libxc_r.h"
+#endif
+
+namespace ModuleIO
+{
+
+void ctrl_output_fp(UnitCell& ucell,
+                    const Input_para& inp,
+                    elecstate::ElecState* pelec,
+                    ModulePW::PW_Basis_Big* pw_big,
+                    ModulePW::PW_Basis* pw_rhod,
+                    Charge& chr,
+                    surchem& solvent,
+                    Parallel_Grid& para_grid,
+                    const int istep)
+{
+    ModuleBase::TITLE("ModuleIO", "ctrl_output_fp");
+    ModuleBase::timer::start("ModuleIO", "ctrl_output_fp");
+
+    const bool out_app_flag = inp.out_app_flag;
+    const bool gamma_only = PARAM.globalv.gamma_only_local;
+    const int nspin = inp.nspin;
+    const std::string global_out_dir = PARAM.globalv.global_out_dir;
+
+    // print out the 'g' index when istep_in != -1
+    int istep_in = -1;
+    if (inp.esolver_type != "tddft" && inp.out_freq_ion > 0) // default value of out_freq_ion is 0
+    {
+        if (istep % inp.out_freq_ion == 0)
+        {
+            istep_in = istep;
+        }
+    }
+    else if (inp.esolver_type == "tddft" && inp.out_freq_td > 0) // default value of out_freq_td is 0
+    {
+        if (istep % inp.out_freq_td == 0)
+        {
+            istep_in = istep;
+        }
+    }
+
+    std::string geom_block;
+    bool should_output = (inp.out_freq_ion == 0);
+    if (istep_in >= 0)
+    {
+        geom_block = "g" + std::to_string(istep + 1);
+        should_output = true;
+    }
+
+    // 4) write charge density
+    if (inp.out_chg[0] > 0 && should_output)
+    {
+        for (int is = 0; is < nspin; ++is)
+        {
+            std::string fn = PARAM.globalv.global_out_dir + "chg";
+
+            std::string spin_block;
+            if (nspin == 2 || nspin == 4)
+            {
+                spin_block = "s" + std::to_string(is + 1);
+            }
+            else if (nspin == 1)
+            {
+                // do nothing
+            }
+
+            fn += spin_block + geom_block + ".cube";
+
+            ModuleIO::write_vdata_palgrid(para_grid,
+                                          chr.rho_save[is],
+                                          is,
+                                          nspin,
+                                          istep, // change istep_in to istep, mohan 20260222
+                                          fn,
+                                          pelec->eferm.get_efval(is),
+                                          &(ucell),
+                                          inp.out_chg[1],
+                                          1,
+                                          PARAM.globalv.two_fermi,
+                                          false);
+
+            if (XC_Functional::get_ked_flag())
+            {
+                fn = PARAM.globalv.global_out_dir + "tau";
+
+                fn += spin_block + geom_block + ".cube";
+
+                ModuleIO::write_vdata_palgrid(para_grid,
+                                              chr.kin_r_save[is],
+                                              is,
+                                              nspin,
+                                              istep,
+                                              fn,
+                                              pelec->eferm.get_efval(is),
+                                              &(ucell),
+                                              11, // default precision
+                                              1, // default out_fermi
+                                              PARAM.globalv.two_fermi,
+                                              false);
+            }
+        }
+    }
+
+    // 5) write potential
+    if ((inp.out_pot[0] == 1 || inp.out_pot[0] == 3) && should_output)
+    {
+        for (int is = 0; is < nspin; is++)
+        {
+            std::string fn = PARAM.globalv.global_out_dir + "pot";
+
+            std::string spin_block;
+            if (nspin == 2 || nspin == 4)
+            {
+                spin_block = "s" + std::to_string(is + 1);
+            }
+            else if (nspin == 1)
+            {
+                // do nothing
+            }
+
+            fn += spin_block + geom_block + ".cube";
+
+            ModuleIO::write_vdata_palgrid(para_grid,
+                                          pelec->pot->get_eff_v(is),
+                                          is,
+                                          nspin,
+                                          istep,
+                                          fn,
+                                          0.0, // efermi
+                                          &(ucell),
+                                          inp.out_pot[1],  // precision
+                                          0, // out_fermi
+                                          PARAM.globalv.two_fermi,
+                                          false);
+        }
+    }
+    else if (inp.out_pot[0] == 2 && should_output)
+    {
+        std::string fn = PARAM.globalv.global_out_dir + "potes";
+        fn += geom_block + ".cube";
+
+        ModuleIO::write_elecstat_pot(
+#ifdef __MPI
+            pw_big->bz,
+            pw_big->nbz,
+#endif
+            fn,
+            istep,
+            pw_rhod,
+            &chr,
+            &(ucell),
+            pelec->pot->get_fixed_v(),
+            solvent,
+            inp.out_pot[1]);
+    }
+
+    // 6) write ELF
+    if (inp.out_elf[0] > 0 && should_output)
+    {
+        // write_elf() consumes chr.kin_r; the final tau written by sum_band
+        // must be symmetrized before output (the tau buffer is allocated
+        // because ELF output was requested).
+        for (int is = 0; is < nspin; is++)
+        {
+            module_charge::cal_rhog_symm(is, chr, pw_rhod, ucell.symm);
+        }
+
+        std::string out_dir = PARAM.globalv.global_out_dir;
+        ModuleIO::write_elf(out_dir,
+            istep,
+            nspin,
+            chr.rho,
+            chr.kin_r,
+            pw_rhod,
+            para_grid,
+            &(ucell),
+            inp.out_elf[1],
+            geom_block,
+            PARAM.globalv.two_fermi);
+    }
+
+#ifdef __LIBXC
+    // 7) write xc(r)
+    if (inp.out_xc_r[0] >= 0 && should_output)
+    {
+        ModuleIO::write_libxc_r(inp.out_xc_r[0],
+                                XC_Functional::get_func_id(),
+                                pw_rhod->nrxx, // number of real-space grid
+                                ucell.omega,   // volume of cell
+                                ucell.tpiba,
+                                chr,
+                                *pw_big,
+                                *pw_rhod);
+    }
+#endif
+
+    // 8) write dipole moment
+    if (inp.out_dipole == 1 && should_output)
+    {
+        for (int is = 0; is < nspin; ++is)
+        {
+            std::stringstream ss_dipole;
+            ss_dipole << global_out_dir << "dipole_s" << is + 1 << ".txt";
+            ModuleIO::write_dipole(ucell, chr.rho_save[is], pw_rhod, istep, ss_dipole.str(), GlobalV::ofs_running);
+        }
+    }
+
+    ModuleBase::timer::end("ModuleIO", "ctrl_output_fp");
+}
+
+} // namespace ModuleIO
