@@ -1,3 +1,4 @@
+#include "source_base/cpu_scf.h"
 #include "esolver_fp.h"
 
 #include "source_base/tool_quit.h"
@@ -191,14 +192,16 @@ void ESolver_FP::before_scf(UnitCell& ucell, const int istep)
         // vector FFT grids do not change!!
         this->pw_rho->initgrids(ucell.lat0, ucell.latvec, pw_rho->nx, pw_rho->ny, pw_rho->nz);
         this->pw_rho->collect_local_pw();
-        this->pw_rho->collect_uniqgg();
+        using Grouping = ModulePW::PW_Basis::ShellGrouping;
+        const auto shells = ModuleBase::cpu_scf_mode("on") ? Grouping::Exact : Grouping::LocalAverage;
+        this->pw_rho->collect_uniqgg(shells);
 
         // if double grid used in USPP, update related quantities in dense grid
         if (PARAM.globalv.double_grid)
         {
             this->pw_rhod->initgrids(ucell.lat0, ucell.latvec, pw_rhod->nx, pw_rhod->ny, pw_rhod->nz);
             this->pw_rhod->collect_local_pw();
-            this->pw_rhod->collect_uniqgg();
+            this->pw_rhod->collect_uniqgg(shells);
         }
 
         // reset local pseudopotentials

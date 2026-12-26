@@ -1,6 +1,43 @@
+#include <cstdio>
+#include <algorithm>
+#include "source_base/parallel_reduce.h"
+#include "source_base/parallel_common.h"
+#include "source_base/cpu_scf.h"
+#include "spatial_tiles.h"
 #include "source_pw/module_pwdft/setup_pwrho.h"
 #include "source_io/module_output/print_info.h" // use print_rhofft
 #include "source_base/parallel_comm.h" // use POOL_WORLD
+
+namespace
+{
+void plan_tiles(ModulePW::PW_Basis_Big& grid, const UnitCell& cell, const Input_para& input)
+{
+    // The FFT mesh is fixed. Only regroup complete, divisible tiles.
+    if (input.bx || input.by || input.bz || input.basis_type != "lcao" || cell.ntype <= 0) { return; }
+    int requested = ModuleBase::cpu_scf_mode("on");
+    Parallel_Reduce::reduce_min(requested);
+    if (!requested) { return; }
+    double radius = cell.atoms[0].Rcut;
+    for (int i = 1; i < cell.ntype; ++i) { radius = std::min(radius, cell.atoms[i].Rcut); }
+    const bool split = pw::spatial::needs_split(grid.nz, grid.bz, grid.poolnproc);
+    if (!(radius > 0.0) && !split) { return; }
+    const pw::spatial::Shape mesh = {{grid.nx, grid.ny, grid.nz}};
+    const pw::spatial::Shape original = {{grid.bx, grid.by, grid.bz}};
+    const double factor = radius > 0.0 ? cell.lat0 / (2.0 * radius) : 1.0;
+    const std::array<double, 3> scale = {{factor * cell.a1.norm() / grid.nx,
+        factor * cell.a2.norm() / grid.ny, factor * cell.a3.norm() / grid.nz}};
+    auto b = pw::spatial::choose(mesh, original, grid.poolnproc, scale);
+#ifdef __MPI
+    Parallel_Common::bcast_int(b.data(), 3);
+#endif
+    grid.setbxyz(b[0], b[1], b[2]);
+    grid.nbx = grid.nx / grid.bx;
+    grid.nby = grid.ny / grid.by;
+    grid.nbz = grid.nz / grid.bz;
+    std::printf("CPU_GRID_TILES original=%d,%d,%d selected=%d,%d,%d split=%d\n",
+                original[0], original[1], original[2], grid.bx, grid.by, grid.bz, int(split));
+}
+} // namespace
 
 void pw::setup_pwrho(
         UnitCell& ucell, // unitcell 
@@ -91,11 +128,14 @@ void pw::setup_pwrho(
         pw_rho->initgrids(inp.ref_cell_factor * ucell.lat0, ucell.latvec, inp.nx, inp.ny, inp.nz);
     }
 
+    if (!double_grid) { plan_tiles(*pw_big, ucell, inp); }
+    using Grouping = ModulePW::PW_Basis::ShellGrouping;
+    const auto shells = ModuleBase::cpu_scf_mode("on") ? Grouping::Exact : Grouping::LocalAverage;
     pw_rho->initparameters(false, 4.0 * inp.ecutwfc);
     pw_rho->fft_bundle.initfftmode(inp.fft_mode);
     pw_rho->setuptransform();
     pw_rho->collect_local_pw();
-    pw_rho->collect_uniqgg();
+    pw_rho->collect_uniqgg(shells);
 
     //! initialize the double grid (for uspp) if necessary
     if (double_grid)
@@ -117,11 +157,12 @@ void pw::setup_pwrho(
         {
             pw_rhod->initgrids(inp.ref_cell_factor * ucell.lat0, ucell.latvec, inp.ndx, inp.ndy, inp.ndz);
         }
+        plan_tiles(*pw_big, ucell, inp);
         pw_rhod->initparameters(false, inp.ecutrho);
         pw_rhod->fft_bundle.initfftmode(inp.fft_mode);
         pw_rhod_sup->setuptransform(pw_rho);
         pw_rhod->collect_local_pw();
-        pw_rhod->collect_uniqgg();
+        pw_rhod->collect_uniqgg(shells);
     }
 
     ModuleIO::print_rhofft(pw_rhod, pw_rho, pw_big, GlobalV::ofs_running);
