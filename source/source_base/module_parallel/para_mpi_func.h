@@ -50,6 +50,12 @@ void barrier(const ParaWorld& world);
 
 void allgather_int(int& v, int* all, const ParaWorld& world);
 
+/// Gather disjoint int or complex<double> segments to rank zero of world.
+/// Counts and offsets are in elements. A rank with zero elements still participates.
+template <typename T>
+void gatherv_root(const T* send, int send_count, T* recv, const int* recv_counts,
+                  const int* offsets, const ParaWorld& world);
+
 /**
  * @brief Gather variable-sized double buffers onto every rank in the domain.
  * @param send Local input buffer; may be null when send_count is zero.
