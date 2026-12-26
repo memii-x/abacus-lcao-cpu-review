@@ -11,6 +11,7 @@ struct GridLoad
 {
     double products = 0;
     double calls = 0;
+    double orbitals = 0;
     double elements = 0;
     double indices = 0;
     double copies = 0;
@@ -34,13 +35,14 @@ class GridSpans
 };
 
 // One work unit is one multiply-add. These are relative costs, not seconds.
-// Both compute estimates use the same conversion and grid exchange costs.
+// All limits include the matrix conversion and grid exchange costs.
 struct GridCost
 {
     double arithmetic = 0;
     double dispatch = 0;
     double matrix = 0;
     double exchange = 0;
+    double streaming = 0;
     double peak_elements = 0;
     double total_elements = 0;
     double sent_received = 0;
@@ -52,6 +54,7 @@ struct GridCost
     double products_ = 0;
     double calls_ = 0;
     double busiest_ = 0;
+    double peak_orbitals_ = 0;
     double peak_matrix_ = 0;
     double total_matrix_ = 0;
 };

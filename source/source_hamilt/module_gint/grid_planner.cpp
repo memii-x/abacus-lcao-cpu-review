@@ -115,7 +115,7 @@ struct Proposals
         int available[2] = {};
         try
         {
-            counters.resize(8 * std::size_t(ranks));
+            counters.resize(9 * std::size_t(ranks));
             if (pool.rank() == 0)
             {
                 const GridCuts cuts(cell.get_nbx(), cell.get_nby(), cell.get_nbz(), widths);
@@ -155,18 +155,18 @@ struct Proposals
 #ifdef _OPENMP
         workers = std::max(1, std::min(active, omp_get_max_threads()));
 #endif
-        // Each rank writes its own eight slots. No floating-point sums
+        // Each rank writes its own nine slots. No floating-point sums
         // depend on the MPI reduction tree or on the order of traversal.
         const double values[] = {local.products, local.calls, local.elements, local.indices,
-                                 local.copies, local.wire, local.peers, double(workers)};
+                                 local.copies, local.wire, local.peers, local.orbitals, double(workers)};
         std::fill(counters.begin(), counters.end(), 0.0);
-        std::copy_n(values, 8, counters.data() + 8 * rank);
+        std::copy_n(values, 9, counters.data() + 9 * rank);
         Parallel_Reduce::reduce_all(counters.data(), static_cast<int>(counters.size()));
         GridCost cost;
-        const int ranks = static_cast<int>(counters.size() / 8);
+        const int ranks = static_cast<int>(counters.size() / 9);
         for (int r = 0; r < ranks; ++r)
         {
-            const double* p = counters.data() + r * 8;
+            const double* p = counters.data() + r * 9;
             GridLoad load;
             load.products = p[0];
             load.calls = p[1];
@@ -175,7 +175,8 @@ struct Proposals
             load.copies = p[4];
             load.wire = p[5];
             load.peers = p[6];
-            cost.add(load, ranks, static_cast<int>(p[7]));
+            load.orbitals = p[7];
+            cost.add(load, ranks, static_cast<int>(p[8]));
         }
         return cost;
     }
@@ -184,8 +185,8 @@ struct Proposals
 void report_cost(int step, const char* name, const GridCost& cost, double difference)
 {
     std::printf("CPU_GRID_COST step=%d layout=%s arithmetic=%.9g dispatch=%.9g matrix=%.9g "
-                "exchange=%.9g peak_elements=%.0f elements=%.0f wire=%.0f delta=%.9g\n",
-                step, name, cost.arithmetic, cost.dispatch, cost.matrix, cost.exchange,
+                "exchange=%.9g streaming=%.9g peak_elements=%.0f elements=%.0f wire=%.0f delta=%.9g\n",
+                step, name, cost.arithmetic, cost.dispatch, cost.matrix, cost.exchange, cost.streaming,
                 cost.peak_elements, cost.total_elements, cost.sent_received, difference);
 }
 

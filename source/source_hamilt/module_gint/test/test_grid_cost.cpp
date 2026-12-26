@@ -59,6 +59,35 @@ TEST(GridCost, SameShapesDifferentSerialPressure)
     EXPECT_GT(example(500000, 500, 100, 15000, 4).difference(example(600000, 600, 100, 0, 4)), 0);
 }
 
+TEST(GridCost, MeetingTheFlopTargetDoesNotPayForReplicatedStorage)
+{
+    GridLoad owner;
+    owner.products = 900000;
+    owner.calls = 900;
+    owner.orbitals = 9000;
+    GridLoad other;
+    other.products = 100000;
+    other.calls = 100;
+    other.orbitals = 7000;
+    GridCost native;
+    native.add(owner, 2, 2);
+    native.add(other, 2, 2);
+    GridLoad balanced;
+    balanced.products = 500000;
+    balanced.calls = 500;
+    balanced.orbitals = 8000;
+    balanced.copies = 500;
+    GridCost small;
+    small.add(balanced, 2, 2);
+    small.add(balanced, 2, 2);
+    EXPECT_LT(small.difference(native), 0);
+    balanced.elements = 600;
+    GridCost larger;
+    larger.add(balanced, 2, 2);
+    larger.add(balanced, 2, 2);
+    EXPECT_GT(larger.difference(native), 0);
+}
+
 TEST(GridCost, EmptyOwnersAndInvalidEstimates)
 {
     GridCost native;

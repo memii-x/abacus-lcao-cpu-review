@@ -33,6 +33,7 @@ void GridSpans::finish(GridLoad& load)
         change = 0;
     }
     // The diagonal correction and the density dot and potential scale.
+    load.orbitals += double(width_) * rows;
     load.products += self_ + 2.0 * width_ * rows;
     // Two triangular traversals. This second estimate covers the case
     // where starting many small matrix products dominates the arithmetic.
@@ -69,6 +70,12 @@ void GridCost::add(const GridLoad& load, int ranks, int workers)
     const double traffic = load.copies + 2.0 * (load.wire + startup * load.peers);
     exchange = std::max(exchange, traffic);
     sent_received += load.wire;
+
+    // Bandwidth limit, in double slots. Both the weighted orbitals and
+    // the contracted density have a read, a write and two operand reads.
+    // Sequential exchange is paid only once, with both directions.
+    peak_orbitals_ = std::max(peak_orbitals_, load.orbitals);
+    streaming = 8.0 * peak_orbitals_ + matrix / line + 2.0 * exchange;
 }
 
 double GridCost::difference(const GridCost& native) const
@@ -76,9 +83,19 @@ double GridCost::difference(const GridCost& native) const
     // A cut must pay in both the long- and short-product limits. A draw,
     // including roundoff at the scale of the scores, preserves ownership.
     const double extra = (matrix - native.matrix) + (exchange - native.exchange);
-    const double cost = std::max(arithmetic - native.arithmetic, dispatch - native.dispatch) + extra;
+    double cost = std::max(arithmetic - native.arithmetic, dispatch - native.dispatch) + extra;
     const double scale = std::max(native.arithmetic, native.dispatch) + native.matrix + native.exchange;
-    if (!std::isfinite(cost) || !std::isfinite(scale)) { return std::numeric_limits<double>::infinity(); }
+    if (!std::isfinite(cost) || !std::isfinite(scale) || !std::isfinite(streaming))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+    if (native.peak_orbitals_ > 0)
+    {
+        // Express a change in working-set traffic in units of the same
+        // original layout. Never add bandwidth and arithmetic timings.
+        const double bandwidth = scale * ((streaming - native.streaming) / native.streaming);
+        cost = std::max(cost, bandwidth);
+    }
     return std::abs(cost) <= 16 * std::numeric_limits<double>::epsilon() * scale ? 0.0 : cost;
 }
 } // namespace ModuleGint
