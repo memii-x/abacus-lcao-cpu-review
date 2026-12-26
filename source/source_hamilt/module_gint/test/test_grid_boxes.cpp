@@ -56,3 +56,38 @@ TEST(GridPolicy, CacheDoesNotRequireGridRedistribution)
     EXPECT_FALSE(gpu.panels);
     EXPECT_FALSE(gpu.boxes);
 }
+
+namespace
+{
+using ModuleGint::GridBox;
+using ModuleGint::GridCuts;
+
+TEST(GridBoxes, SamePeakSavingsDifferentTraffic)
+{
+    std::vector<int> widths(40, 100);
+    std::fill_n(widths.begin(), 3, 120);
+    const GridCuts cuts(1, 1, 40, widths);
+    std::vector<GridBox> old_boxes;
+    for (int r = 0; r < 4; ++r)
+    {
+        old_boxes.push_back({{0, 0, 10*r}, {1, 1, 10*r+10}});
+    }
+    auto grid = old_boxes;
+    grid[0].hi[2] = grid[1].lo[2] = 9;
+    EXPECT_TRUE(cuts.worth_exchange(old_boxes, grid));
+    std::swap(grid[0], grid[1]);
+    EXPECT_FALSE(cuts.worth_exchange(old_boxes, grid));
+    EXPECT_FALSE(cuts.worth_exchange(old_boxes, old_boxes));
+}
+
+TEST(GridBoxes, CopyFloorAndVacuumRecovery)
+{
+    const std::vector<GridBox> fft = {{{0, 0, 0}, {1, 1, 4}}, {{0, 0, 4}, {1, 1, 8}}};
+    const std::vector<GridBox> grid = {{{0, 0, 0}, {1, 1, 2}}, {{0, 0, 2}, {1, 1, 4}}};
+    std::vector<int> widths = {1, 1, 1, 1, 0, 0, 0, 0};
+    EXPECT_FALSE(GridCuts(1, 1, 8, widths).worth_exchange(fft, grid));
+    std::fill_n(widths.begin(), 4, 20);
+    EXPECT_TRUE(GridCuts(1, 1, 8, widths).worth_exchange(fft, grid));
+}
+
+} // namespace

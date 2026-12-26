@@ -158,19 +158,25 @@ void GintInfo::balance(const Parallel::ParaWorld& pool, Grid_Driver& gd, int ste
     }
     catch (const std::exception&) { failed = 1; }
 
-    // The new cut must reproduce the exact support of every original block.
-    // No rank publishes new matrix owners before this collective check.
-    std::vector<int> after(count + 1, 0);
+    // No rank may publish new owners before the whole mesh agrees.
+    // An unchanged partition needs neither a new support scan nor
+    // a second mesh-sized reduction.
+    int status[2] = {failed, int(changed)};
+    Parallel_Reduce::reduce_all(status, 2);
+    const bool all_changed = status[1] == ranks;
+    bool mismatch = status[0] || (status[1] && !all_changed);
     int new_hits = old_hits;
-    long long new_images = 0;
-    double new_work = 0.0;
-    if (!failed) { new_hits = measure(after, new_images, new_work); }
-    after[count] = failed;
-    const int check_count = count + 1;
-    Parallel_Reduce::reduce_all(after.data(), check_count);
-    int all_changed = changed;
-    Parallel_Reduce::reduce_min(all_changed);
-    const bool mismatch = after[count] || !std::equal(before.begin(), before.end(), after.begin());
+    long long new_images = old_images;
+    double new_work = old_work;
+    if (!mismatch && all_changed)
+    {
+        std::vector<int> after(count, 0);
+        new_images = 0;
+        new_work = 0.0;
+        new_hits = measure(after, new_images, new_work);
+        Parallel_Reduce::reduce_all(after.data(), count);
+        mismatch = before != after;
+    }
     if (mismatch || !all_changed)
     {
         if (changed)
