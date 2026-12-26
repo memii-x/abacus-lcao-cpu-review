@@ -1,6 +1,6 @@
 # 普通 LCAO 自洽计算的 CPU 格点积分优化
 
-这里提供基于 ABACUS develop `ebc799131` 的完整可编译工程。保留上游源树、测试数据和用户入口，省略 GitHub Actions 工作流。新增的 CPU 优化可以直接用普通 `calculation scf` 触发。未加入私有 TD 传播、虚时、预测或专用 k 点调度代码。
+这里提供基于 ABACUS develop `ebc799131` 的完整可编译工程。保留上游源树、测试数据和用户入口，省略 GitHub Actions 工作流。新增的 CPU 优化可以直接用普通 `calculation scf` 触发。
 
 **先看格点**　[进入条件](source/source_esolver/esolver_ks_lcao.cpp) → [原子覆盖与重分区](source/source_hamilt/module_gint/gint_info.cpp) → [区域划分](source/source_hamilt/module_gint/grid_boxes.h) → [MPI 交换](source/source_hamilt/module_gint/divide_info.cpp) → [局部矩阵收缩](source/source_hamilt/module_gint/scalar_grid.cpp)。[适用范围、测试与计时](docs/developers_guide/cpu_scf.md)
 
