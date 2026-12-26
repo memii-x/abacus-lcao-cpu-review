@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "source_base/tool_quit.h"
 #include "unk_overlap_lcao.h"
 #include "source_base/parallel_comm.h" // use POOL_WORLD, etc.
@@ -441,7 +442,7 @@ void unkOverlap_lcao::prepare_midmatrix_pblas(const UnitCell& ucell,
                                               const K_Vectors& kv)
 {
     // Collective clients must pass a valid address even on an empty slice.
-    midmatrix = new std::complex<double>[pv.nloc ? pv.nloc : 1];
+    midmatrix = new std::complex<double>[ModuleBase::lu_storage(pv.nloc)];
     ModuleBase::GlobalFunc::ZEROS(midmatrix, pv.nloc);
     const int npol = ucell.get_npol();
     for (int iw_row = 0; iw_row < PARAM.globalv.nlocal; iw_row++) // global
@@ -484,8 +485,8 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
     const std::complex<double> minus = std::complex<double>(-1.0, 0.0);
     std::complex<double> det = std::complex<double>(1.0, 0.0);
     std::complex<double>* midmatrix = nullptr;
-    std::complex<double>* C_matrix = new std::complex<double>[para_orb.nloc ? para_orb.nloc : 1];
-    std::complex<double>* out_matrix = new std::complex<double>[para_orb.nloc ? para_orb.nloc : 1];
+    std::complex<double>* C_matrix = new std::complex<double>[ModuleBase::lu_storage(para_orb.nloc)];
+    std::complex<double>* out_matrix = new std::complex<double>[ModuleBase::lu_storage(para_orb.nloc)];
     ModuleBase::GlobalFunc::ZEROS(C_matrix, para_orb.nloc);
     ModuleBase::GlobalFunc::ZEROS(out_matrix, para_orb.nloc);
 
@@ -543,7 +544,7 @@ std::complex<double> unkOverlap_lcao::det_berryphase(const UnitCell& ucell,
             para_orb.desc);
 
     // PZGETRF uses LOCr(M) + MB entries, independent of the local column count.
-    std::vector<int> ipiv(static_cast<std::size_t>(para_orb.nrow) + para_orb.desc[4]);
+    std::vector<int> ipiv(ModuleBase::lu_pivots(para_orb.nrow, para_orb.desc[4]));
     int info = 0;
     ScalapackConnector::getrf(occBands, occBands, out_matrix, one, one, para_orb.desc, ipiv.data(), &info);
 

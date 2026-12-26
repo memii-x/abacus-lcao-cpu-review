@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "gtest/gtest.h"
 #include "../parallel_orbitals.h"
 
@@ -279,3 +280,10 @@ int main(int argc, char** argv)
     return result;
 }
 
+TEST(LUWorkspace, EmptyAndNarrowLocalColumns)
+{
+    EXPECT_EQ(1u, ModuleBase::lu_storage(0));
+    EXPECT_EQ(37u, ModuleBase::lu_storage(37));
+    EXPECT_EQ(69u, ModuleBase::lu_pivots(37,32));
+    EXPECT_EQ(32u, ModuleBase::lu_pivots(0,32));
+}

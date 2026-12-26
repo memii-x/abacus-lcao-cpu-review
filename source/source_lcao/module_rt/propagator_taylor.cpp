@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "source_base/module_container/ATen/kernels/blas.h"
 #include "source_base/module_container/ATen/kernels/lapack.h"
 #include "source_base/module_container/ATen/kernels/memory.h" // memory operations (Tensor)
@@ -39,7 +40,7 @@ void Propagator::compute_propagator_taylor(const int nlocal,
     ModuleBase::GlobalFunc::ZEROS(tmp1, this->ParaV->nloc);
     std::complex<double>* tmp2 = new std::complex<double>[this->ParaV->nloc];
     ModuleBase::GlobalFunc::ZEROS(tmp2, this->ParaV->nloc);
-    std::complex<double>* Sinv = new std::complex<double>[this->ParaV->nloc];
+    std::complex<double>* Sinv = new std::complex<double>[ModuleBase::lu_storage(this->ParaV->nloc)];
     ModuleBase::GlobalFunc::ZEROS(Sinv, this->ParaV->nloc);
     BlasConnector::copy(this->ParaV->nloc, Stmp, 1, Sinv, 1);
 
@@ -115,7 +116,7 @@ void Propagator::compute_propagator_taylor(const int nlocal,
 
     //->>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
     // invert Stmp
-    int* ipiv = new int[this->ParaV->nloc];
+    int* ipiv = new int[ModuleBase::lu_pivots(this->ParaV->nrow, this->ParaV->desc[4])];
     // (3.1) compute ipiv
     ScalapackConnector::getrf(nlocal, nlocal, Sinv, 1, 1, this->ParaV->desc, ipiv, &info);
     int lwork = -1;

@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "edm_tddft.h"
 
 #include "source_base/module_container/ATen/core/tensor.h" // For ct::Tensor
@@ -42,7 +43,7 @@ void edm_tddft(Parallel_Orbitals& pv,
 
         tmp_edmk.create(ncol, nrow);
         std::vector<std::complex<double>> Htmp_vec(nloc);
-        std::vector<std::complex<double>> Sinv_vec(nloc);
+        std::vector<std::complex<double>> Sinv_vec(ModuleBase::lu_storage(nloc));
         std::vector<std::complex<double>> tmp1_vec(nloc);
         std::vector<std::complex<double>> tmp2_vec(nloc);
         std::vector<std::complex<double>> tmp3_vec(nloc);
@@ -66,7 +67,7 @@ void edm_tddft(Parallel_Orbitals& pv,
         BlasConnector::copy(nloc, h_mat.p, inc, Htmp, inc);
         BlasConnector::copy(nloc, s_mat.p, inc, Sinv, inc);
 
-        std::vector<int> ipiv(nloc, 0);
+        std::vector<int> ipiv(ModuleBase::lu_pivots(pv.nrow, pv.desc[4]), 0);
         int info = 0;
         const int one_int = 1;
 

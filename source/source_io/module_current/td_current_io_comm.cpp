@@ -1,3 +1,4 @@
+#include "source_base/module_external/lu_workspace.h"
 #include "source_base/global_function.h"
 #include "source_base/global_variable.h"
 #include "source_base/libm/libm.h"
@@ -276,7 +277,7 @@ void ModuleIO::cal_velocity_basis_k(const UnitCell& ucell,
     const std::complex<double> zero_complex = ModuleBase::ZERO;
 
     std::complex<double>* hk = new std::complex<double>[pv->nloc];
-    std::complex<double>* sk = new std::complex<double>[pv->nloc];
+    std::complex<double>* sk = new std::complex<double>[ModuleBase::lu_storage(pv->nloc)];
     std::complex<double>* partial_hk = new std::complex<double>[pv->nloc];
     std::complex<double>* partial_sk = new std::complex<double>[pv->nloc];
     std::complex<double>* rk = new std::complex<double>[pv->nloc];
@@ -311,7 +312,7 @@ void ModuleIO::cal_velocity_basis_k(const UnitCell& ucell,
             hamilt::folding_HR(sR, sk, kv.kvec_d[ik], nrow, 1);
         }
         // 2. set inverse S(k) -> sk will be changed to sk_inv
-        int* ipiv = new int[pv->nloc];
+        int* ipiv = new int[ModuleBase::lu_pivots(pv->nrow, pv->desc[4])];
         int info = 0;
         // 2.1 compute ipiv
         ScalapackConnector::getrf(nlocal, nlocal, sk, 1, 1, pv->desc, ipiv, &info);
