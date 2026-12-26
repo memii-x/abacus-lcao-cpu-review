@@ -18,6 +18,7 @@ class ImagePhases
     struct Slot
     {
         ModuleBase::Vector3<int> image;
+        std::size_t offset = 0;
         bool valid = false;
     };
     std::vector<Slot> slots_;
@@ -39,7 +40,9 @@ class ImagePhases
         try
         {
             slots_.resize(size);
-            phases_.resize(size*width);
+            // Reserve a stable address range but construct only the rows
+            // actually requested. A wide k set may visit very few images.
+            phases_.reserve(size*width);
         }
         catch (const std::bad_alloc&)
         {
@@ -48,6 +51,7 @@ class ImagePhases
     }
 
     bool available() const { return !slots_.empty(); }
+    std::size_t stored_values() const { return phases_.size(); }
 
     // Called only when available(). Values are borrowed until the next lookup.
     const T* get(const ModuleBase::Vector3<int>& image)
@@ -56,7 +60,12 @@ class ImagePhases
                               ^ unsigned(image.z)*83492791u;
         const auto index = hash & (slots_.size()-1);
         auto& slot = slots_[index];
-        T* const values = phases_.data() + index * width_;
+        if (!slot.valid)
+        {
+            slot.offset = phases_.size();
+            phases_.resize(slot.offset + width_);
+        }
+        T* const values = phases_.data() + slot.offset;
         if (slot.valid && slot.image.x == image.x && slot.image.y == image.y && slot.image.z == image.z)
         {
             ++hits;

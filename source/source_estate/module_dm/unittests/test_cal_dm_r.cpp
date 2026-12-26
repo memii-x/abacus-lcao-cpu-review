@@ -462,9 +462,12 @@ TEST(ImagePhases, SignedImagesSingleKAndEviction)
     cache.get(R(1,1024,0));
     cache.get(R(1,0,0));
     EXPECT_EQ(4u, cache.misses);
+    EXPECT_EQ(2u, cache.stored_values());
     module_dm::ImagePhases<C> next(points, 0, 2, 4096);
     ASSERT_TRUE(next.available());
+    EXPECT_EQ(0u, next.stored_values());
     const auto* values = next.get(R(-1,0,0));
+    EXPECT_EQ(2u, next.stored_values());
     EXPECT_EQ(C(1,0), values[0]);
     EXPECT_NEAR(std::abs(values[1] - C(0,-1)), 0., 1.e-14);
 }
