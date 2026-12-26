@@ -15,6 +15,7 @@ for case in si slab; do
   cd "$dir"
   if [[ $case == si ]]; then
     cp "$root"/tests/03_NAO_multik/scf_pp_upf1/{STRU,KPT} .
+    threshold=1e-8
     bands=6
     pools=2
   else
@@ -47,6 +48,8 @@ O
 8 8 12.2 1 1 1
 EOF
     printf 'K_POINTS\n0\nGamma\n2 1 1 0 0 0\n' > KPT
+    # Resolve force differences below the existing regression tolerance.
+    threshold=1e-10
     bands=8
     pools=1
   fi
@@ -68,7 +71,7 @@ kpar $pools
 pseudo_dir ./resources
 orbital_dir ./resources
 ecutwfc 25
-scf_thr 1e-8
+scf_thr $threshold
 scf_nmax 100
 mixing_type broyden
 mixing_beta 0.3
