@@ -6,6 +6,8 @@
 
 代码基于 ABACUS `develop` 分支的 `ebc799131`。[main 分支](https://github.com/memii-x/abacus-lcao-cpu-review)提供完整的可编译工程。[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)将改动拆分为 24 个主题，相关提交及后续修正见[模块索引](docs/developers_guide/cpu_scf.md#逐模块审查)。
 
+本地候选分支 `cpu-grid-choice` 补充了[24 项改动的适用条件与评审建议](docs/developers_guide/cpu_optimization_review.md)。分支中的新增代码和测试可按该页的提交顺序审查。下文保留各历史版本的实测结果。
+
 <a id="用自己的算例"></a>
 
 ## 启用方式
@@ -26,9 +28,9 @@ export ABACUS_CPU_SCF=on
 
 ### [MPI 积分负载均衡](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a)（`boxes`）
 
-程序根据各网格块内的轨道数估算积分工作量，再结合打包、解包和跨进程传输的数据量，判断是否调整各进程负责的积分区域。FFT 网格分区保持不变。
+程序将原分区、矩形分区和分界层按列划分的方案放在一起比较。除各进程的积分计算量，还考虑局部矩阵副本、索引转换和场与密度的传输。FFT 仍然使用原来的完整网格。
 
-以单层硅烯为例，原分区将网格点均分给 4 个 MPI 进程，其中 2 个进程仅覆盖真空区域。重新分区后，4 个进程均参与积分。在下方历史对照中，体相硅保留了原分区。当前实现还会尝试把分界层按列划分，只有预计节省的工作量超过通信与拷贝代价时才采用。具体分工可查阅[积分分区与进程间通信](docs/developers_guide/cpu_scf.md#积分分区与进程间通信)。
+以单层硅烯为例，原分区将网格点均分给 4 个 MPI 进程，其中 2 个进程仅覆盖真空区域。重新分区后，4 个进程均参与积分。下方历史对照中的体相硅保留了原分区，当前候选在相同输入下选用矩形分区。可从[一次 SCF 的普通日志导出分区和交换表](tools/cpu_scf/bench32/README.md#查看自己的积分分区)。具体分工可查阅[积分分区与进程间通信](docs/developers_guide/cpu_scf.md#积分分区与进程间通信)。
 
 将 `ABACUS_CPU_SCF` 设为 `local` 或 `boxes` 可分别测试上述两项优化。
 
