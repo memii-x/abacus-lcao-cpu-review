@@ -97,7 +97,11 @@ void GintInfo::prepare_grid(Grid_Driver& gd, int step, int first, int planes, in
     const bool all = ModuleBase::cpu_scf_mode("on");
     const bool local = all || ModuleBase::cpu_scf_mode("local");
     const bool boxes = all || ModuleBase::cpu_scf_mode("boxes");
-    const auto policy = grid_policy(local, boxes, !use_gpu_, !gamma_only_, fft_owner);
+    // The paired benchmark changes only ownership, including its planning
+    // cost. All local kernels still use the requested CPU mode.
+    const char* setting = std::getenv("ABACUS_CPU_GRID_BALANCE");
+    const bool keep_fft = setting && std::strcmp(setting, "off") == 0;
+    const auto policy = grid_policy(local, boxes, !use_gpu_, !gamma_only_, fft_owner, keep_fft);
     plan_pending_ = policy.panels;
 #ifdef __MPI
     // Even an unrequested rank votes. No exchange is entered unless the
@@ -113,8 +117,9 @@ void GintInfo::prepare_grid(Grid_Driver& gd, int step, int first, int planes, in
     }
     else if (boxes || local)
     {
-        std::printf("CPU_GRID balance=off reason=%s local_candidate=%d\n",
-                    boxes ? "geometry_or_rank_vote" : "not_requested", int(plan_pending_));
+        const char* reason = boxes ? "geometry_or_rank_vote" : "not_requested";
+        if (boxes && keep_fft) { reason = "fixed_by_user"; }
+        std::printf("CPU_GRID balance=off reason=%s local_candidate=%d\n", reason, int(plan_pending_));
     }
 #else
     if (boxes) { std::printf("CPU_GRID balance=off reason=serial\n"); }
