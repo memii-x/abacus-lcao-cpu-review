@@ -43,7 +43,7 @@ def prepare(directory, case):
 def launch(directory, case, mode, binary, binary_hash):
     inputs = prepare(directory, case)
     env = dict(ABACUS_CPU_SCF="off" if mode == "base" else mode,
-               OMP_NUM_THREADS="2", OMP_PLACES="threads", OMP_PROC_BIND="close",
+               ABACUS_CPU_GRID_BALANCE="auto", OMP_NUM_THREADS="2", OMP_PLACES="threads", OMP_PROC_BIND="close",
                OMP_DYNAMIC="FALSE", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     cmd = ["mpirun", "-np", "4", "--bind-to", "none", "python3", "-B",
            str(HERE / "pin.py"), str(binary)]
