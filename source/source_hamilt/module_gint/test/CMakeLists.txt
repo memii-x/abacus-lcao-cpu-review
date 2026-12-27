@@ -9,7 +9,8 @@ if(ENABLE_LCAO)
 AddTest(
   TARGET MODULE_LCAO_gint_common_test
   LIBS parameter psi base device
-  SOURCES test_gint_common.cpp test_grid_boxes.cpp
+  SOURCES test_gint_common.cpp test_grid_boxes.cpp test_grid_support.cpp test_grid_cost.cpp
+    ../grid_cost.cpp
     tmp_mocks.cpp
     ../gint_common.cpp
     ../../../source_hamilt/module_hcontainer/base_matrix.cpp
