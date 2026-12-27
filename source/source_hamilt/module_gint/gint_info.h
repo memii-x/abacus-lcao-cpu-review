@@ -115,7 +115,7 @@ class GintInfo
     void init_trace_lo_(const UnitCell& ucell, const int nspin);
 
     // initialize the ijr_info
-    void init_ijr_info_(const UnitCell& ucell, Grid_Driver& gd);
+    std::vector<int> build_ijr_info_(const UnitCell& ucell, Grid_Driver& gd, long long& skipped);
 
     const UnitCell* ucell_ = nullptr;
 

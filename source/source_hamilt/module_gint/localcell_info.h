@@ -16,6 +16,11 @@ class LocalCellInfo
             int nbx, int nby, int nbz,
             std::shared_ptr<const UnitCellInfo> unitcell_info);
 
+        // Full z storage with a half-open interval of owned (z,x) columns.
+        LocalCellInfo(int start_z, int nx, int ny, int planes,
+                      std::shared_ptr<const UnitCellInfo> unitcell_info,
+                      int first_column, int past_column);
+
         // getter functions
         int get_startidx_bx() const { return startidx_bx_; }
         int get_startidx_by() const { return startidx_by_; }
@@ -97,6 +102,8 @@ class LocalCellInfo
 
         // Total number of big grids in the local cell
         int nbxyz_;
+        int first_column_ = 0;
+        int past_column_ = 0;
 
         //====================================================================
         // information about the meshgrid

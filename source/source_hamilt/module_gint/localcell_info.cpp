@@ -81,8 +81,22 @@ namespace ModuleGint
         return unitcell_info_->get_bgrid_coord(ucell_idx_3d);
     }
 
+    LocalCellInfo::LocalCellInfo(int start_z, int nx, int ny, int planes,
+                                 std::shared_ptr<const UnitCellInfo> unitcell_info,
+                                 int first_column, int past_column)
+        : LocalCellInfo(0, 0, start_z, nx, ny, planes, unitcell_info)
+    {
+        first_column_ = first_column;
+        past_column_ = past_column;
+    }
+
     bool LocalCellInfo::is_bgrid_in_lcell(const Vec3i index_3d) const
     {
+        if (past_column_)
+        {
+            const int column = index_3d.z * nbx_ + index_3d.x;
+            if (column < first_column_ || column >= past_column_) { return false; }
+        }
         return (index_3d.x >= startidx_bx_ && index_3d.x < startidx_bx_ + nbx_ &&
                 index_3d.y >= startidx_by_ && index_3d.y < startidx_by_ + nby_ &&
                 index_3d.z >= startidx_bz_ && index_3d.z < startidx_bz_ + nbz_);

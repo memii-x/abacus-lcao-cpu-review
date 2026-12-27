@@ -2,6 +2,7 @@
 
 #ifdef __MPI
 #include "grid_boxes.h"
+#include "grid_cost.h"
 #include "source_base/module_parallel/para_world.h"
 #include "source_base/parallel_device.h"
 #include <algorithm>
@@ -54,7 +55,10 @@ struct DivideInfo::Exchange
     MPI_Comm comm = MPI_COMM_NULL;
     int rank = 0;
     int step = 0;
-    int count = 0;
+    std::size_t count = 0;
+    std::size_t omitted = 0;
+    std::vector<GridLink> fft_links;
+    std::vector<GridLink> grid_links;
     std::vector<std::vector<double>> channels;
     double* channel(int slot)
     {
@@ -67,6 +71,7 @@ struct DivideInfo::Exchange
         values.resize(grid_boxes[rank].volume());
         return values.data();
     }
+    int capacity = 0;
     std::vector<double> wire;
     int fields = 0;
     int densities = 0;
@@ -83,39 +88,59 @@ struct DivideInfo::Exchange
         const auto& src = reverse ? grid_boxes : fft_boxes;
         const auto& dst = reverse ? fft_boxes : grid_boxes;
         const int tag = reverse ? density_tag : potential_tag;
+        const auto apply = [reverse](const double* input, double* output, int n) {
+            if (reverse)
+            {
+                for (int i = 0; i < n; ++i) { output[i] += input[i]; }
+            }
+            else { std::copy_n(input, n, output); }
+        };
+        const auto local = SlabClock::now();
+        src[rank].local_rows(dst[rank], [&](int a, int b, int n) { apply(from + a, to + b, n); });
+        copy_time += elapsed_since(local);
+
         // For phase p, i talks to p-i mod N. This involution visits each
-        // peer exactly once, including the self copy, also for odd N.
+        // peer exactly once even for odd N. Keep the reciprocal send order.
         const int size = static_cast<int>(src.size());
         for (int phase = 0; phase < size; ++phase)
         {
             const int other = phase >= rank ? phase - rank : size - (rank - phase);
-            const int out = src[rank].overlap(dst[other]).volume();
-            const int in = dst[rank].overlap(src[other]).volume();
+            if (other == rank) { continue; }
+            const auto& sender = reverse ? grid_links[other] : fft_links[other];
+            const auto& receiver = reverse ? fft_links[other] : grid_links[other];
+            const int out = sender.count();
+            const int in = receiver.count();
             if (!out && !in) { continue; }
+
             const auto pack = SlabClock::now();
-            src[rank].rows(dst[other], [&](int offset, int pos, int n) {
-                std::copy_n(from + offset, n, wire.data() + pos);
-            });
-            copy_time += elapsed_since(pack);
-            if (other != rank)
+            const int first = sender.direct();
+            const double* outgoing = wire.data();
+            if (first >= 0) { outgoing = from + first; }
+            else if (out)
             {
-                const auto message = SlabClock::now();
-                const auto send = [&]() {
-                    if (out) { Parallel_Common::send_data(wire.data(), out, other, tag, comm); }
-                };
-                if (rank < other) { send(); }
-                if (in) { Parallel_Common::recv_data(receive.data(), in, other, tag, comm, MPI_STATUS_IGNORE); }
-                if (rank > other) { send(); }
-                message_time += elapsed_since(message);
+                sender.rows(src[rank], dst[other], [&](int offset, int pos, int n) {
+                    std::copy_n(from + offset, n, wire.data() + pos);
+                });
             }
+            // Density is additive. It must never overwrite the existing FFT
+            // result even when the receive range happens to be contiguous.
+            const int target = reverse ? -1 : receiver.direct();
+            double* incoming = target >= 0 ? to + target : receive.data();
+            copy_time += elapsed_since(pack);
+
+            const auto message = SlabClock::now();
+            const auto send = [&]() {
+                if (out) { Parallel_Common::send_data(outgoing, out, other, tag, comm); }
+            };
+            if (rank < other) { send(); }
+            if (in) { Parallel_Common::recv_data(incoming, in, other, tag, comm, MPI_STATUS_IGNORE); }
+            if (rank > other) { send(); }
+            message_time += elapsed_since(message);
+
+            if (!in || target >= 0) { continue; }
             const auto unpack = SlabClock::now();
-            const double* buffer = other != rank ? receive.data() : wire.data();
-            dst[rank].rows(src[other], [&](int offset, int pos, int n) {
-                if (reverse)
-                {
-                    for (int i = 0; i < n; ++i) { to[offset + i] += buffer[pos + i]; }
-                }
-                else { std::copy_n(buffer + pos, n, to + offset); }
+            receiver.rows(dst[rank], src[other], [&](int offset, int pos, int n) {
+                apply(incoming + pos, to + offset, n);
             });
             copy_time += elapsed_since(unpack);
         }
@@ -126,21 +151,20 @@ struct DivideInfo::Exchange
         if (!fields && !densities) { return; }
         // Non-root cout is suppressed by the host. Never synchronize on teardown.
         std::printf("CPU_GRID_EXCHANGE step=%d rank=%d fields=%d densities=%d bytes_each=%zu "
-                    "copy_s=%.9g message_s=%.9g\n",
-                    step, rank, fields, densities, sizeof(double) * count, copy_time, message_time);
+                    "copy_s=%.9g message_s=%.9g skipped_bytes=%zu\n",
+                    step, rank, fields, densities, sizeof(double) * count, copy_time, message_time,
+                    sizeof(double) * omitted);
     }
 };
 
-bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step)
+bool DivideInfo::map_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step,
+                           const std::vector<GridBox>& fft, const GridPartition& grid, GridLoad& load)
 {
     const auto& uc = *unitcell_info_;
     auto ex = std::make_shared<Exchange>();
-    const GridCuts cuts(uc.get_nbx(), uc.get_nby(), uc.get_nbz(), widths);
-    if (!cuts.plan(pool.size(), ex->fft_boxes, ex->grid_boxes)
-        || !cuts.worth_exchange(ex->fft_boxes, ex->grid_boxes))
-    {
-        return false;
-    }
+    ex->fft_boxes = fft;
+    ex->grid_boxes = grid.boxes;
+    const auto& columns = grid.columns;
     const int rank = pool.rank();
     const GridBox mine = ex->grid_boxes[rank];
     const auto& bg = *uc.get_bgrid_info();
@@ -162,28 +186,62 @@ bool DivideInfo::balance_boxes(const Parallel::ParaWorld& pool, const std::vecto
     ex->step = step;
 
     ex->comm = pool.comm();
-    long long capacity = 0;
+    // One field and one additive density increment. Account for the
+    // local intersection and the clear even when the wire is empty.
+    const auto& local_fft = ex->fft_boxes[rank];
+    const auto& local_grid = ex->grid_boxes[rank];
+    load.copies = local_grid.volume() + 2.0 * local_fft.overlap(local_grid).volume();
+    const int ny = uc.get_nby();
+    const int nz = uc.get_nbz();
+    const GridBox empty = {};
     for (int r = 0; r < pool.size(); ++r)
     {
-        const auto send = ex->fft_boxes[rank].overlap(ex->grid_boxes[r]).volume();
-        const auto recv = ex->grid_boxes[rank].overlap(ex->fft_boxes[r]).volume();
-        capacity = std::max(capacity, std::max(send, recv));
-        if (r != rank) { ex->count += static_cast<int>(send); }
+        const auto& peer_grid = r == rank ? empty : ex->grid_boxes[r];
+        const auto& peer_fft = r == rank ? empty : ex->fft_boxes[r];
+        ex->fft_links.emplace_back(ex->fft_boxes[rank], peer_grid, widths, ny, nz, scale);
+        ex->grid_links.emplace_back(ex->grid_boxes[rank], peer_fft, widths, ny, nz, scale);
+        const int send = ex->fft_links.back().count();
+        const int recv = ex->grid_links.back().count();
+        ex->capacity = std::max(ex->capacity, std::max(send, recv));
+        load.wire += double(send) + recv;
+        if (send || recv) { ++load.peers; }
+        // The FFT always adds received density, even for a contiguous span.
+        load.copies += send;
+        if (ex->fft_links.back().direct() < 0) { load.copies += send; }
+        if (ex->grid_links.back().direct() < 0) { load.copies += 2.0 * recv; }
+        ex->count += send;
+        ex->omitted += ex->fft_boxes[rank].overlap(peer_grid).volume() - send;
     }
-    ex->wire.resize(capacity);
-    ex->receive.resize(capacity);
     startidx_bx_new_ = mine.lo[0];
     startidx_by_new_ = mine.lo[1];
     startidx_bz_new_ = mine.lo[2];
     nbx_new_ = mine.length(0);
     nby_new_ = mine.length(1);
     nbz_new_ = mine.length(2);
-    localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
-                                                      nbx_new_, nby_new_, nbz_new_, unitcell_info_);
-    ex->channel(0);
+    if (columns.empty())
+    {
+        localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bx_new_, startidx_by_new_, startidx_bz_new_,
+                                                          nbx_new_, nby_new_, nbz_new_, unitcell_info_);
+    }
+    else
+    {
+        const int first = columns[rank];
+        const int past = columns[rank + 1];
+        localcell_info_ = std::make_shared<LocalCellInfo>(startidx_bz_new_, nbx_new_, nby_new_, nbz_new_,
+                                                          unitcell_info_, first, past);
+    }
     exchange_ = std::move(ex);
     is_redivided_ = true;
     return true;
+}
+
+void DivideInfo::allocate_exchange()
+{
+    // Only the winning owner map needs mesh-sized staging buffers.
+    auto& e = *exchange_;
+    e.wire.resize(e.capacity);
+    e.receive.resize(e.capacity);
+    e.channel(0);
 }
 
 const double* DivideInfo::import_field(const double* fft, int slot) const

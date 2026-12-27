@@ -10,6 +10,10 @@ namespace Parallel { class ParaWorld; }
 namespace ModuleGint
 {
 
+struct GridBox;
+struct GridPartition;
+struct GridLoad;
+
 class DivideInfo
 {
     public:
@@ -24,7 +28,9 @@ class DivideInfo
     bool get_is_redivided() const { return is_redivided_; }
 
 #ifdef __MPI
-    bool balance_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step);
+    bool map_boxes(const Parallel::ParaWorld& pool, const std::vector<int>& widths, int step,
+                   const std::vector<GridBox>& fft, const GridPartition& grid, GridLoad& load);
+    void allocate_exchange();
     // Slots belong to a single synchronous grid call, one per live field.
     const double* import_field(const double* fft, int slot) const;
     std::vector<const double*> import_fields(const std::vector<const double*>& fft, int first) const;
