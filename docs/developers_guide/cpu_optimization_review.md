@@ -84,7 +84,7 @@
 
 ## 格点优化的分项提交
 
-[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)把这次修改归入以下七个提交。要单独检查负载均衡，可以先读第 4、5 项，最后用第 6、7 项复核。
+[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)把这次修改归入以下八个提交。要单独检查负载均衡，可以先读第 4、5 项，再用第 6 至 8 项复核。
 
 | 项 | 改动 | 审查重点 | 提交 |
 |---:|---|---|---|
@@ -95,5 +95,6 @@
 | 5 | 选择和执行分区 | 保留原分区参与比较，检查所有权，跳过空块和不必要的复制 | [bd1cf34](https://github.com/memii-x/abacus-lcao-cpu-review/commit/bd1cf34db3b83290678853285936cb8f766f813d) |
 | 6 | 单独控制积分分工 | 保持其他 CPU 优化开启，允许用户只禁止重分区 | [d736135](https://github.com/memii-x/abacus-lcao-cpu-review/commit/d736135fe767b1881a699d5d056f66a2d27fba41) |
 | 7 | 复现与核验 | 两个三维算例，逐进程读计时，核对能量、力、复电荷和实际选择 | [dd52541](https://github.com/memii-x/abacus-lcao-cpu-review/commit/dd52541786fe6184443292d3d9e6c5e7a4dbd710) |
+| 8 | 区分求解与格点耗时 | 对每个进程扣除求解过程中嵌套的矩阵分发，缺失的计时留空 | [f4d37c0](https://github.com/memii-x/abacus-lcao-cpu-review/commit/f4d37c082b424212427b6ca2c013bdfb094da320) |
 
 性能验证前先核电子迭代数、总能、全部力分量、电荷和实际输出。低密度点跨过 PBE 的局部截断值时，极小的输入变化也可能改变自洽修正力。应单独检查末轮使用的密度与势差，不能因为最终电荷很接近就放宽力判据。本次改动保持已有物理公式和收敛条件。
