@@ -43,16 +43,19 @@ TEST(GridPolicy, CacheDoesNotRequireGridRedistribution)
         {
             for (const bool fft : {false, true})
             {
-                const auto mode = ModuleGint::grid_policy(local, balance, true, true, fft);
-                EXPECT_EQ(local, mode.panels);
-                EXPECT_EQ(balance && fft, mode.boxes);
+                for (const bool keep_fft : {false, true})
+                {
+                    const auto mode = ModuleGint::grid_policy(local, balance, true, true, fft, keep_fft);
+                    EXPECT_EQ(local, mode.panels);
+                    EXPECT_EQ(balance && fft && !keep_fft, mode.boxes);
+                }
             }
         }
     }
-    const auto gamma = ModuleGint::grid_policy(true, true, true, false, true);
+    const auto gamma = ModuleGint::grid_policy(true, true, true, false, true, false);
     EXPECT_FALSE(gamma.panels);
     EXPECT_FALSE(gamma.boxes);
-    const auto gpu = ModuleGint::grid_policy(true, true, false, true, true);
+    const auto gpu = ModuleGint::grid_policy(true, true, false, true, true, false);
     EXPECT_FALSE(gpu.panels);
     EXPECT_FALSE(gpu.boxes);
 }
