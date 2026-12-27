@@ -112,6 +112,14 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 
 [分配策略的补充对照](../../tools/cpu_scf/bench32/README.md#分配策略的补充对照) · [逐进程计时](../../tools/cpu_scf/bench32/README.md#偏移硅烯的逐进程计时)
 
+## 逐 k 点复用对角化工作区需求
+
+当 `ABACUS_CPU_SCF=on` 且使用 `scalapack_gvx` 时，普通 LCAO 自洽的所有进程在分组前确认是否启用复用。每个 k 点及其自旋序号各记录一个整数，表示上次成功求解时额外预留的列数。每次进入新的自洽计算先清空这些记录。单组使用当前 k 序号，多组使用分配前的全局 k 序号。该选择与积分分区、材料、是否含 Γ 点和输出请求无关。
+
+每次仍查询 ScaLAPACK 的基础工作区大小，并按当前矩阵阶数将额外列数换算成存储量。实数驱动使用 `WORK`，复数驱动使用 `RWORK`。两者均保留初次调用的原有大小。重正交空间不足时，根据 `ICLUSTR` 中最大的簇跨度扩容，只有成功后才保存新需求。需求没有增长、超出整型范围或出现其他求解错误时报告失败。只使用一次的调用仍可独立重试。没有保存上轮的矩阵、特征向量、特征值或工作数组。
+
+[工作区实现](../../source/source_hsolver/gvx_workspace.h) · [求解器提交](https://github.com/memii-x/abacus-lcao-cpu-review/commit/30c1ed7f3dc6a577a7e4a5d1053732c10718f0de) · [单体系复测](../../tools/cpu_scf/grid_balance/solver.md)
+
 ## 逐模块审查
 
 [审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 [`985dd60`](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d) 为基线，按 24 个主题列出性能优化与数值修正。下表保留各主题的原始提交。新增的[负载均衡、矩阵转换和对照脚本](cpu_optimization_review.md#格点优化的分项提交)可以逐项审查。部分接口由多个模块共用，编译和测试请使用 `main` 上的完整工程。仓库保留该版上游源码和测试数据，省略 GitHub Actions 工作流。
@@ -196,7 +204,7 @@ OMP_NUM_THREADS=2 bash tools/cpu_scf/check.sh ../build-cpu/abacus_basic_para ../
 <details>
 <summary>与独立编译的基线版对照</summary>
 
-默认情况下，[小算例脚本](../../tools/cpu_scf/check.sh)用同一程序的 `off` 作为参照。关闭可选优化后，倒格矢分组、周期像的自旋指标转置、旋量轨道分布、LU 工作区、读档校验和静态极化等修正仍然保留。
+默认情况下，[小算例脚本](../../tools/cpu_scf/check.sh)用同一程序的 `off` 作为参照。关闭可选优化后，实数对角化在空间不足时仍按需扩容，本轮用过的空间大小不跨轮保存。倒格矢分组、周期像的自旋指标转置、旋量轨道分布、LU 工作区、读档校验和静态极化等修正仍然保留。
 
 比较移植前后的差异时，将独立编译的基线程序作为第三个参数传入。以下命令使用相同的编译选项构建两版程序。
 
