@@ -4,8 +4,9 @@ import sys
 
 rank = int(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"])
 allowed = sorted(os.sched_getaffinity(0))
-if len(allowed) < 8 or int(os.environ["OMPI_COMM_WORLD_LOCAL_SIZE"]) != 4:
-    sys.exit("This benchmark needs one node with four local ranks and eight available logical CPUs.")
+size = int(os.environ["OMPI_COMM_WORLD_LOCAL_SIZE"])
+if size != int(os.environ["OMPI_COMM_WORLD_SIZE"]) or len(allowed) < 2 * size:
+    sys.exit("This benchmark needs one node with two available logical CPUs per rank.")
 pair = allowed[2 * rank:2 * rank + 2]
 os.sched_setaffinity(0, pair)
 if os.sched_getaffinity(0) != set(pair):

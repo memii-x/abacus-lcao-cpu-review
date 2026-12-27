@@ -15,7 +15,129 @@ def require(condition, where, what):
         raise ValueError(f"{where}: {what}")
 
 
-def check_paths(log, directory, case, mode, steps):
+def records(log, key):
+    return [dict(re.findall(r"(\w+)=(\S+)", line))
+            for line in log.splitlines() if key + " " in line]
+
+
+def grid_tables(log, ranks, label):
+    """One SCF grid per log. Report the plan separately from executed work."""
+    plans = records(log, "CPU_GRID_COST")
+    boxes = sorted(records(log, "CPU_GRID_BOX"), key=lambda row: int(row["rank"]))
+    exchange = sorted(records(log, "CPU_GRID_EXCHANGE"), key=lambda row: int(row["rank"]))
+    owners = records(log, "CPU_GRID_COLUMNS")
+    require(ranks > 0 and [int(b["rank"]) for b in boxes] == list(range(ranks)),
+            label, "need one complete SCF partition report on every rank")
+    require(len({b["step"] for b in boxes + exchange + plans}) == 1, label, "multiple grid generations")
+    require(all(b["failed"] == "0" and b["active"] == boxes[0]["active"] for b in boxes),
+            label, "inconsistent decisions or failed grid checks")
+    require(boxes[0]["active"] in ("0", "1"), label, "invalid active flag")
+    moved = boxes[0]["active"] == "1"
+    modern = all("layout" in b for b in boxes)
+    require(modern or not any("layout" in b for b in boxes), label, "incomplete layout metadata")
+    layout = ("columns" if owners else "rectangle") if moved else "native"
+    require(all(b.get("layout", layout) == layout for b in boxes), label, "inconsistent layouts")
+    require(sorted(int(c["rank"]) for c in owners) == (list(range(ranks)) if layout == "columns" else []),
+            label, "column ranks")
+    require([int(e["rank"]) for e in exchange] == (list(range(ranks)) if moved else []),
+            label, "missing or unexpected exchange records")
+    for key in ("hits", "images", "work"):
+        require(sum(int(b["old_" + key]) for b in boxes) == sum(int(b["new_" + key]) for b in boxes),
+                label, "inconsistent support for " + key)
+    if plans:
+        chosen = [p for p in plans if p["layout"] == layout]
+        numeric = ("arithmetic", "dispatch", "matrix", "exchange", "streaming", "peak_elements", "elements", "wire")
+        require(modern and len(chosen) == 1 and len({p["layout"] for p in plans}) == len(plans)
+                and all(math.isfinite(float(p[k])) and float(p[k]) >= 0 for k in numeric for p in plans)
+                and (not moved or float(chosen[0]["delta"]) < 0)
+                and any(p["layout"] == "native" and float(p["delta"]) == 0 for p in plans)
+                and all(math.isfinite(float(p["delta"])) for p in plans)
+                and math.isclose(float(chosen[0]["delta"]), min(float(p["delta"]) for p in plans), rel_tol=1e-8),
+                label, "candidate and final layout disagree")
+        # A field's send volume is the density's receive volume. The plan
+        # sums both endpoints; bytes_each is one sender's outgoing field.
+        require(4 * int(chosen[0]["wire"]) == sum(int(e["bytes_each"]) for e in exchange),
+                label, "planned and actual exchange sizes disagree")
+    elif moved and "layout" in boxes[0]:
+        raise ValueError(f"{label}: missing candidate scores")
+    cuts = {c["rank"]: c for c in owners}
+    for plan in plans:
+        plan.update(run=label, chosen=int(plan["layout"] == layout))
+    for i, box in enumerate(boxes):
+        cut = cuts.get(box["rank"], {})
+        box.update(run=label, layout=layout, first=cut.get("first", ""), past=cut.get("past", ""))
+        if moved:
+            e = exchange[i]
+            require(all(math.isfinite(float(e[k])) and float(e[k]) >= 0 for k in ("copy_s", "message_s"))
+                    and all(int(e[k]) >= 0 for k in ("fields", "densities", "bytes_each", "skipped_bytes")),
+                    label, "invalid exchange counter")
+            box.update(e)
+    return plans, boxes
+
+
+def save_tables(directory, tables):
+    for name, rows in zip(("partition-costs.csv", "partition-ranks.csv"), tables):
+        if rows:
+            with (directory / name).open("x", newline="") as out:
+                keys = list(dict.fromkeys(key for row in rows for key in row))
+                writer = csv.DictWriter(out, fieldnames=["run"] + [k for k in keys if k != "run"], lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(rows)
+
+
+def check_owners(state, directory, case, boxes, columns, costs):
+    """Require a cost-winning partition with complete, disjoint ownership."""
+    by_rank = sorted(boxes, key=lambda item: int(item["rank"]))
+    if not costs:
+        require(bool(columns) == (case == "si32"), directory, "unexpected legacy route")
+
+    def dims(label):
+        match = re.search(re.escape(label) + r"\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)\s*\]", state)
+        require(match is not None, directory, "missing " + label)
+        return tuple(map(int, match.groups()))
+
+    nx, ny, nz = dims("FFT (big) grid for charge/potential")
+    bz = dims("Division for big FFT grid")[2]
+    ntotal = nx * ny * nz
+    require(sum(int(b["old_hits"]) for b in boxes) <= ntotal, directory, "grid size")
+    if case == "si32":
+        require(sum(int(b["old_hits"]) for b in boxes) == ntotal, directory, "bulk mesh coverage")
+    if columns:
+        # Storage may overlap on a boundary plane. Ownership cannot.
+        require([int(c["rank"]) for c in columns] == list(range(4)), directory, "column owners")
+        begin = 0
+        for cut, box in zip(columns, by_rank):
+            end = int(cut["past"])
+            live = int(box["new_hits"])
+            capacity = (end - begin) * ny
+            require(int(cut["first"]) == begin and end > begin
+                    and int(box["grid_begin"]) == begin // nx * bz
+                    and int(box["grid_end"]) == ((end - 1) // nx + 1) * bz
+                    and int(box["x_count"]) == nx and int(box["y_count"]) == ny
+                    and int(box["x_first"]) == int(box["y_first"]) == 0
+                    and 0 < live <= capacity and (case != "si32" or live == capacity),
+                    directory, "missing or duplicated columns")
+            begin = end
+        require(begin == nx * nz, directory, "incomplete final column")
+        return
+
+    regions = []
+    for box in by_rank:
+        x, y, z = (int(box[k]) for k in ("x_first", "y_first", "grid_begin"))
+        u = x + int(box["x_count"])
+        v = y + int(box["y_count"])
+        w = int(box["grid_end"])
+        require(0 <= x < u <= nx and 0 <= y < v <= ny and 0 <= z < w <= nz * bz
+                and z % bz == w % bz == 0 and 0 < int(box["new_hits"]) <= (u-x)*(v-y)*(w-z)//bz,
+                directory, "invalid integration rectangle")
+        region = ((x, u), (y, v), (z, w))
+        for prior in regions:
+            require(any(hi <= lo2 or hi2 <= lo for (lo, hi), (lo2, hi2) in zip(region, prior)),
+                    directory, "overlapping integration rectangles")
+        regions.append(region)
+
+
+def check_paths(log, directory, case, mode, steps, state):
     pins = re.findall(r"PIN rank=(\d+) cpu=(\d+),(\d+)", log)
     require(sorted(int(r) for r, _, _ in pins) == list(range(4))
             and len({i for _, a, b in pins for i in (a, b)}) == 8, directory, "binding")
@@ -25,21 +147,22 @@ def check_paths(log, directory, case, mode, steps):
     else:
         require("CPU_GRID" not in log, directory, "unexpected CPU grid path")
 
-    def records(token):
-        return [dict(re.findall(r"(\w+)=(\S+)", line))
-                for line in log.splitlines() if token + " " in line]
-
-    boxes = records("CPU_GRID_BOX")
-    mapped = mode in ("boxes", "on") and case == "sheet32"
-    if mode in ("boxes", "on"):
-        require(sorted(int(b["rank"]) for b in boxes) == list(range(4))
-                and all(int(b["active"]) == mapped and b["failed"] == "0" for b in boxes),
-                directory, "unexpected integration partition")
-    exchanges = records("CPU_GRID_EXCHANGE")
+    mapped = mode in ("boxes", "on")
+    boxes = []
     expected = 4 if mapped else 0
-    require(sorted(int(x["rank"]) for x in exchanges) == list(range(expected))
-            and all(int(x["fields"]) == steps + 1 and int(x["densities"]) == steps for x in exchanges)
-            and log.count("CPU_GRID_FORCE mapped=1") == expected, directory, "grid exchange or force")
+    if mapped:
+        costs, boxes = grid_tables(log, 4, str(directory))
+        require(all(b["active"] == "1" for b in boxes), directory, "unexpected integration partition")
+        require(max(int(b["new_work"]) for b in boxes) < max(int(b["old_work"]) for b in boxes),
+                directory, "no peak reduction")
+        columns = [b for b in boxes if b["layout"] == "columns"]
+        check_owners(state, directory, case, boxes, columns, costs)
+        require(all(int(b["fields"]) == steps + 1 and int(b["densities"]) == steps for b in boxes),
+                directory, "grid exchange count")
+    else:
+        require(not any(records(log, key) for key in ("CPU_GRID_COST", "CPU_GRID_BOX", "CPU_GRID_COLUMNS",
+                                                       "CPU_GRID_EXCHANGE")), directory, "unexpected partition")
+    require(log.count("CPU_GRID_FORCE mapped=1") == expected, directory, "mapped force")
     panels = log.count("CPU_GRID panels=on")
     if mode in ("local", "on"):
         # With the original FFT slabs two of the sheet ranks have no atoms.
@@ -87,7 +210,7 @@ def read_run(directory, rep, case, mode):
                 grid=round(vl + rho, 3), outer=round(outer, 3),
                 force=seconds("ESolver_KS_LCAO.cal_force"), runner=seconds("ESolver_KS.runner"),
                 total=seconds("run.total"), wall=meta["wall_s"], energy=energy,
-                **check_paths(log, directory, case, mode, steps),
+                **check_paths(log, directory, case, mode, steps, state),
                 inputs=meta["inputs"], binary=meta["binary_sha256"], forces=forces)
 
 
@@ -136,6 +259,14 @@ def compare(out, rows):
 
 
 def summarize(out, rows):
+    tables = ([], [])
+    for row in rows:
+        if row["mode"] in ("boxes", "on"):
+            label = "r{round}/{case}/{mode}".format(**row)
+            log = (out / label / "run.log").read_text(errors="replace")
+            for target, part in zip(tables, grid_tables(log, 4, label)):
+                target.extend(part)
+    save_tables(out, tables)
     with (out / "runs.csv").open("x", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
@@ -164,3 +295,16 @@ def summarize(out, rows):
     text = "\n".join(lines)
     print(text)
     (out / "summary.md").write_text(text + "\n")
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description="Extract partition estimates and per-rank counters from one SCF log.")
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--ranks", type=int, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    extracted = grid_tables(args.log.read_text(errors="replace"), args.ranks, args.log.name)
+    args.out.mkdir(parents=True)
+    save_tables(args.out, extracted)

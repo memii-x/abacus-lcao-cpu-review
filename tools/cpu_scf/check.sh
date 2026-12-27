@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run in an unused working directory. Prefix paths are resolved before changing directories.
 set -euo pipefail
+export ABACUS_CPU_GRID_BALANCE=auto
 src=$(cd "$(dirname "$0")/../.." && pwd)
 exe=$(realpath "${1:?usage: check.sh EXE WORK_DIR [BASELINE_EXE]}")
 work=$(realpath -m "${2:?missing output path}")
