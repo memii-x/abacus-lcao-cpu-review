@@ -399,6 +399,60 @@ TEST_F(TransferTest, paraAllToserialAll)
 #endif
 }
 
+#ifdef __MPI
+TEST_F(TransferTest, EmptyOwnersExchangeEmptyMaps)
+{
+    hamilt::HContainer<double> grid(ucell.nat);
+    hamilt::HContainer<double> dist(paraV);
+    hamilt::transferSerials2Parallels(grid, &dist);
+    hamilt::transferParallels2Serials(dist, &grid);
+    EXPECT_EQ(0, dist.size_atom_pairs());
+    EXPECT_EQ(0, grid.size_atom_pairs());
+}
+
+TEST_F(TransferTest, UnequalOwnersAndSignedImages)
+{
+    using Value = std::complex<double>;
+    const std::vector<int> ijr = {1, 0, 1, 2, -1, 2, 0, 1, -2, 0};
+    hamilt::HContainer<Value> grid(ucell.nat);
+    hamilt::HContainer<Value> dist(paraV, nullptr, &ijr);
+    dist.set_zero();
+    // One rank has no serial contribution, but will request both images
+    // in the reverse transfer. Orbital indices may be noncontiguous.
+    const int donors = std::max(1, dsize - 1);
+    if (my_rank < donors)
+    {
+        grid.insert_ijrs(&ijr, ucell, 1);
+        grid.allocate(nullptr, true);
+        auto& pair = grid.get_atom_pair(0);
+        for (int k = 0; k < 2; ++k)
+        {
+            const int sign = pair.get_R_index(k).x;
+            for (int i = 0; i < test_nw * test_nw; ++i)
+            {
+                pair.get_pointer(k)[i] = Value(my_rank + 1, sign * (i + 1));
+            }
+        }
+    }
+    hamilt::transferSerials2Parallels(grid, &dist);
+    hamilt::HContainer<Value> result(ucell.nat);
+    const std::vector<int> reversed = {1, 0, 1, 2, 1, -2, 0, -1, 2, 0};
+    result.insert_ijrs(&reversed, ucell, 1);
+    result.allocate(nullptr, true);
+    hamilt::transferParallels2Serials(dist, &result);
+    const auto& pair = result.get_atom_pair(0);
+    ASSERT_EQ(2, pair.get_R_size());
+    for (int k = 0; k < 2; ++k)
+    {
+        const int sign = pair.get_R_index(k).x;
+        for (int i = 0; i < test_nw * test_nw; ++i)
+        {
+            EXPECT_EQ(Value(donors * (donors + 1) / 2, donors * sign * (i + 1)), pair.get_pointer(k)[i]);
+        }
+    }
+}
+#endif
+
 int main(int argc, char** argv)
 {
 #ifdef __MPI
