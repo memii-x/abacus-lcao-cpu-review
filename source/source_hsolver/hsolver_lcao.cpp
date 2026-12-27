@@ -1,6 +1,7 @@
 #include "source_base/cpu_scf.h"
 #include <cstdio>
 #include "hsolver_lcao.h"
+#include "gvx_workspace.h"
 
 #include "source_base/matrix_block.h"
 
@@ -50,6 +51,21 @@ void HSolverLCAO<TK>::solve(HSMatrix<TK>& hs,
                                    const double omega,
                                    const bool skip_charge)
 {
+    GvxWorkspace one_shot;
+    this->solve(hs, psi, pes, dm, chr, nspin, omega, skip_charge, one_shot);
+}
+
+template <typename TK>
+void HSolverLCAO<TK>::solve(HSMatrix<TK>& hs,
+                            psi::Psi<TK>& psi,
+                            elecstate::ElecState* pes,
+                            module_dm::DensityMatrix<TK, double>& dm,
+                            Charge& chr,
+                            const int nspin,
+                            const double omega,
+                            const bool skip_charge,
+                            GvxWorkspace& workspace)
+{
     ModuleBase::TITLE("HSolverLCAO", "solve");
     ModuleBase::timer::start("HSolverLCAO", "solve");
 
@@ -65,7 +81,7 @@ void HSolverLCAO<TK>::solve(HSMatrix<TK>& hs,
         if (this->kpar_lcao > 1
             && (this->method == "genelpa" || this->method == "elpa" || this->method == "scalapack_gvx" || this->method == "lapack"))
         {
-            this->parakSolve(hs, psi, pes, this->kpar_lcao, nspin);
+            this->parakSolve(hs, psi, pes, this->kpar_lcao, nspin, workspace);
         } else
     #endif
         if (this->kpar_lcao == 1)
@@ -81,7 +97,8 @@ void HSolverLCAO<TK>::solve(HSMatrix<TK>& hs,
                 psi.fix_k(ik);
 
                 /// solve eigenvector and eigenvalue for H(k)
-                this->hamiltSolvePsiK(hk, sk, psi, &(pes->ekb(ik, 0)));
+                int* const columns = workspace.for_k(ik);
+                this->hamiltSolvePsiK(hk, sk, psi, &(pes->ekb(ik, 0)), columns);
             }
         }
         else
@@ -142,7 +159,8 @@ template <typename T>
 void HSolverLCAO<T>::hamiltSolvePsiK(ModuleBase::MatrixBlock<T>& hk,
                                      ModuleBase::MatrixBlock<T>& sk,
                                      psi::Psi<T>& psi,
-                                     double* eigenvalue)
+                                     double* eigenvalue,
+                                     int* reorth_columns)
 {
     ModuleBase::TITLE("HSolverLCAO", "hamiltSolvePsiK");
     ModuleBase::timer::start("HSolverLCAO", "hamiltSolvePsiK");
@@ -150,7 +168,7 @@ void HSolverLCAO<T>::hamiltSolvePsiK(ModuleBase::MatrixBlock<T>& hk,
     if (this->method == "scalapack_gvx")
     {
 #ifdef __MPI
-        DiagoScalapack<T> sa(this->nlocal, this->nbands);
+        DiagoScalapack<T> sa(this->nlocal, this->nbands, reorth_columns);
         sa.diag(hk, sk, psi, eigenvalue);
 #endif
     }
@@ -199,7 +217,8 @@ void HSolverLCAO<T>::parakSolve(HSMatrix<T>& hs,
                                         psi::Psi<T>& psi,
                                         elecstate::ElecState* pes,
                                         const int kpar,
-                                        const int nspin)
+                                        const int nspin,
+                                        GvxWorkspace& workspace)
 {
 #ifdef __MPI
     ModuleBase::timer::start("HSolverLCAO", "parakSolve");
@@ -267,7 +286,8 @@ void HSolverLCAO<T>::parakSolve(HSMatrix<T>& hs,
             /// solve eigenvector and eigenvalue for H(k)
             if (this->method == "scalapack_gvx")
             {
-                DiagoScalapack<T> sa(this->nlocal, this->nbands);
+                int* const columns = workspace.for_k(ik_global);
+                DiagoScalapack<T> sa(this->nlocal, this->nbands, columns);
                 sa.diag_pool(hk_pool, sk_pool, psi_pool, &(pes->ekb(ik_global, 0)), k2d.POOL_WORLD_K2D);
             }
             else if (this->method == "lapack")

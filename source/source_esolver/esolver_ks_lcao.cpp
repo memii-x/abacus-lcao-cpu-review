@@ -1,4 +1,5 @@
 #include "source_base/parallel_reduce.h"
+#include "source_base/cpu_scf.h"
 #include "lcao_grid.h"
 #include "source_hamilt/module_xc/xc_functional.h"
 #include <cstdio>
@@ -129,6 +130,19 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell& ucell, const int istep)
 
     //! 1) call before_scf() of ESolver_KS.
     ESolver_KS::before_scf(ucell, istep);
+
+#ifdef __MPI
+    // The eigensolver is rebuilt every iteration. Scope its estimates to
+    // this SCF and agree on reuse before splitting the diagonalization pools.
+    int reuse = 0;
+    if (this->inp_->ks_solver == "scalapack_gvx")
+    {
+        reuse = ModuleBase::cpu_scf_mode("on");
+        Parallel_Reduce::reduce_min(reuse);
+    }
+    const int slots = reuse ? this->kv.get_nks() : 0;
+    gvx_workspace_.reset(slots);
+#endif
 
     //! 2) find search radius
     double search_radius = atom_arrange::set_sr_NL(GlobalV::ofs_running,
@@ -501,8 +515,8 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
                                                   GlobalV::MY_RANK);
         // the eigensolvers only ever ask the Hamiltonian for H(k) and S(k)
         hamilt::HamiltHSMatrix<TK> hs(static_cast<hamilt::Hamilt<TK>*>(this->p_hamilt));
-        hsolver_lcao_obj.solve(hs, this->psi[0], this->pelec, *this->dmat.dm, 
-          this->chr, this->inp_->nspin, ucell.omega, skip_charge);
+        hsolver_lcao_obj.solve(hs, this->psi[0], this->pelec, *this->dmat.dm,
+                               this->chr, this->inp_->nspin, ucell.omega, skip_charge, gvx_workspace_);
     }
     else
     {

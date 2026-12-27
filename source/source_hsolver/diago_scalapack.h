@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "gvx_workspace.h"
 #include "source_base/macros.h"   // GetRealType
 #include "source_base/matrix_block.h"
 #include "source_psi/psi.h"
@@ -29,7 +30,12 @@ private:
   public:
     /// @param nlocal_in global dimension of the NAO Hamiltonian
     /// @param nbands_in number of lowest eigenpairs to compute
-    DiagoScalapack(const int nlocal_in, const int nbands_in) : nlocal(nlocal_in), nbands(nbands_in) {};
+    DiagoScalapack(int nlocal_in, int nbands_in) : DiagoScalapack(nlocal_in, nbands_in, nullptr) {}
+
+    DiagoScalapack(int nlocal_in, int nbands_in, int* reorth_columns)
+        : reorth_(reorth_columns), nlocal(nlocal_in), nbands(nbands_in)
+    {
+    }
 
     void diag(ModuleBase::MatrixBlock<T>& h_mat,
               ModuleBase::MatrixBlock<T>& s_mat,
@@ -71,7 +77,7 @@ private:
                                                   double *const ekb,
                                                   psi::Psi<std::complex<double>> &wfc_2d) const;
 
-    int degeneracy_max = 12; // For reorthogonalized memory. 12 followes siesta.
+    GvxReorthogonalization<T> reorth_;
 
     void post_processing(const int info, const std::vector<int> &vec);
 
