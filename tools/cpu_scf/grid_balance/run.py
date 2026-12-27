@@ -82,13 +82,28 @@ def rank_times(state, label, rank, steps):
     # Nested Gint timers must not be added a second time.
     row = dict(run=label, rank=rank)
     table = state.split("TIME STATISTICS")[-1]
-    for owner, name in (("Veff", "contributeHR"), ("LCAO_domain", "dm2rho")):
+
+    def seconds(owner, name, optional=False):
         hits = re.findall(rf"^\s*{owner}\s+{name}\s+(\S+)\s+(\d+)\s", table, re.M)
-        require(len(hits) == 1 and int(hits[0][1]) == steps, label, f"missing {name} on rank {rank}")
+        if optional and not hits:  # No k pools, or below the log's 1% cutoff.
+            return ""
+        require(len(hits) == 1 and int(hits[0][1]) == steps, label, f"missing or invalid {name} on rank {rank}")
         value = float(hits[0][0])
         require(math.isfinite(value) and value >= 0, label, f"invalid {name}")
-        row[name] = value
+        return value
+
+    row["contributeHR"] = seconds("Veff", "contributeHR")
+    row["dm2rho"] = seconds("LCAO_domain", "dm2rho")
     row["grid_s"] = round(row["contributeHR"] + row["dm2rho"], 2)
+    # The parallel solver encloses H/S distribution. Subtract on the same
+    # rank. Barriers outside the distribution timer remain in k_rest_s.
+    row["solve"] = seconds("HSolverLCAO", "solve", optional=True)
+    row["parakSolve"] = seconds("HSolverLCAO", "parakSolve", optional=True)
+    row["distribute_hsk"] = seconds("Parallel_K2D", "distribute_hsk", optional=True)
+    row["k_rest_s"] = ""
+    if row["parakSolve"] != "" and row["distribute_hsk"] != "":
+        require(row["parakSolve"] >= row["distribute_hsk"], label, "inconsistent nested timers")
+        row["k_rest_s"] = round(row["parakSolve"] - row["distribute_hsk"], 2)
     return row
 
 
