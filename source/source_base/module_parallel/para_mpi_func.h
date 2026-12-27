@@ -50,7 +50,7 @@ void barrier(const ParaWorld& world);
 
 void allgather_int(int& v, int* all, const ParaWorld& world);
 
-/// Gather disjoint int or complex<double> segments to rank zero of world.
+/// Gather disjoint int, double or complex<double> segments to rank zero of world.
 /// Counts and offsets are in elements. A rank with zero elements still participates.
 template <typename T>
 void gatherv_root(const T* send, int send_count, T* recv, const int* recv_counts,

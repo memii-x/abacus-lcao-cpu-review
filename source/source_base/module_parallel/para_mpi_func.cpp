@@ -285,6 +285,7 @@ void gatherv_root(const T* send,
     static_cast<void>(recv_counts);
 }
 
+template void gatherv_root<double>(const double*, int, double*, const int*, const int*, const ParaWorld&);
 template void gatherv_root<int>(const int*, int, int*, const int*, const int*, const ParaWorld&);
 template void gatherv_root<std::complex<double>>(const std::complex<double>*, int, std::complex<double>*,
                                                 const int*, const int*, const ParaWorld&);
