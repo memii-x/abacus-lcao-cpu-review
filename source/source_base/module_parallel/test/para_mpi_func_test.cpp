@@ -89,6 +89,19 @@ TEST(ParaMpiFuncTest, AllgatherIntSerial)
     EXPECT_EQ(all[0], 99);
 }
 
+TEST(ParaMpiFuncTest, GatherGridCostsToRoot)
+{
+    const auto world = Parallel::ParaWorld::serial("grid");
+    const double send[] = {2.5, 7.0};
+    const int counts[] = {2};
+    const int starts[] = {1};
+    double recv[] = {-1.0, -1.0, -1.0};
+    Parallel::gatherv_root(send, 2, recv, counts, starts, world);
+    EXPECT_DOUBLE_EQ(-1.0, recv[0]);
+    EXPECT_DOUBLE_EQ(2.5, recv[1]);
+    EXPECT_DOUBLE_EQ(7.0, recv[2]);
+}
+
 TEST(ParaMpiFuncTest, InvalidWorldIsNoop)
 {
     auto world = Parallel::ParaWorld::serial("");

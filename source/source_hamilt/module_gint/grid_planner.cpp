@@ -3,6 +3,7 @@
 #include "grid_boxes.h"
 #include "grid_cost.h"
 #include "source_base/memory_recorder.h"
+#include "source_base/module_parallel/para_mpi_func.h"
 #include "source_base/module_parallel/para_world.h"
 #include "source_base/parallel_common.h"
 #include "source_base/parallel_reduce.h"
@@ -116,6 +117,8 @@ struct Proposals
     GridPartition columns;
     static constexpr int stride = 9;
     std::vector<double> counters;
+    std::vector<int> counts;
+    std::vector<int> starts;
 
     bool prepare(const Parallel::ParaWorld& pool, const UnitCellInfo& cell,
                  const std::vector<int>& widths)
@@ -128,6 +131,13 @@ struct Proposals
             if (pool.rank() == 0)
             {
                 counters.resize(stride * std::size_t(ranks));
+                counts.resize(ranks);
+                starts.resize(ranks);
+                for (int r = 0; r < ranks; ++r)
+                {
+                    counts[r] = stride;
+                    starts[r] = r * stride;
+                }
                 const GridCuts cuts(cell.get_nbx(), cell.get_nby(), cell.get_nbz(), widths);
                 cuts.propose(ranks, fft, rectangle, columns);
                 available[0] = !rectangle.boxes.empty();
@@ -170,7 +180,7 @@ struct Proposals
         const double values[] = {local.products, local.calls, local.elements, local.indices,
                                  local.copies, local.wire, local.peers, local.orbitals, double(workers)};
         static_assert(sizeof(values) / sizeof(double) == stride, "grid load field count");
-        MPI_Gather(values, stride, MPI_DOUBLE, counters.data(), stride, MPI_DOUBLE, 0, pool.comm());
+        Parallel::gatherv_root(values, stride, counters.data(), counts.data(), starts.data(), pool);
         GridCost cost;
         if (pool.rank() != 0) { return cost; }
         for (int r = 0; r < pool.size(); ++r)
