@@ -92,7 +92,7 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 | 矩阵与传输 | `CPU_GRID_SUPPORT skipped_elements` 是一次建表省去的局部矩阵元素数，调整分区前后两次建表的数值不可相加。`CPU_GRID_EXCHANGE skipped_bytes` 是相对于矩形交叠区每次发送势场少传的字节数。 |
 | 数据交换与求力 | `CPU_GRID_EXCHANGE` 记录势和密度的交换次数，`CPU_GRID_FORCE mapped=1` 表示求力也使用了新分区。 |
 | 积分块尺寸 | `CPU_GRID_TILES` 列出调整前后的块大小。合法的 `bx`、`by`、`bz` 输入优先，FFT 网格尺寸保持不变。 |
-| 对角化分组 | `CPU_DIAG` 列出进程所在的 k 点组和本地 k 点数。 |
+| 对角化分组 | `CPU_DIAG` 列出进程所在的 k 点组和本地 k 点数。它不记录工作区扩容或重复求解次数。 |
 
 ## 性能收益的适用条件
 
@@ -101,6 +101,7 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 | 主要因素 | 涉及的改动 | 建议比较的指标 |
 |---|---|---|
 | 重复计算量 | 轨道值缓存、双中心积分、非局域投影、密度频谱复用 | 结构与网格不变时的重复调用次数、缓存复用次数，以及包含准备开销的累计用时 |
+| 重正交工作区不足 | [ScaLAPACK 逐 k 点保存空间需求](#逐-k-点复用对角化工作区需求) | 排除工作区查询后各 k 点的实际求解次数、同样自洽轮数的整次用时 |
 | 工作量与数据分布 | MPI 积分分区、倒空间力相位复用、芯电荷力并行 | 最忙进程的工作量、进程间差异、数据搬运量和总墙时 |
 | 硬件与并行布局 | FFT 批宽、共享内存转置、积分块形状 | 线程数、绑核方式、FFT 线长和批次数，以及不同执行顺序下的计时差异 |
 
@@ -114,15 +115,17 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 
 ## 逐 k 点复用对角化工作区需求
 
-当 `ABACUS_CPU_SCF=on` 且使用 `scalapack_gvx` 时，普通 LCAO 自洽的所有进程在分组前确认是否启用复用。每个 k 点及其自旋序号各记录一个整数，表示上次成功求解时额外预留的列数。每次进入新的自洽计算先清空这些记录。单组使用当前 k 序号，多组使用分配前的全局 k 序号。该选择与积分分区、材料、是否含 Γ 点和输出请求无关。
+普通 LCAO 自洽使用 `scalapack_gvx` 且各进程都启用 `ABACUS_CPU_SCF=on` 时，[求解器](../../source/source_hsolver/hsolver_lcao.cpp)为每个 k 点及自旋序号保存一个额外列数。单组用本组序号，多组用分组前的序号。[每次自洽开始](../../source/source_esolver/esolver_ks_lcao.cpp)时清空记录。是否重新分配格点不影响这项优化。
 
-每次仍查询 ScaLAPACK 的基础工作区大小，并按当前矩阵阶数将额外列数换算成存储量。实数驱动使用 `WORK`，复数驱动使用 `RWORK`。两者均保留初次调用的原有大小。重正交空间不足时，根据 `ICLUSTR` 中最大的簇跨度扩容，只有成功后才保存新需求。需求没有增长、超出整型范围或出现其他求解错误时报告失败。只使用一次的调用仍可独立重试。没有保存上轮的矩阵、特征向量、特征值或工作数组。
+[驱动](../../source/source_hsolver/diago_scalapack.cpp)每轮重新查询基础空间。仅当 `INFO=2` 时，按 `ICLUSTR` 返回的最大簇跨度扩容，求解成功后才更新记录。记录不包含矩阵、波函数或工作数组。无有效增长、大小溢出或其他求解错误会报错。
 
-[工作区实现](../../source/source_hsolver/gvx_workspace.h) · [求解器提交](https://github.com/memii-x/abacus-lcao-cpu-review/commit/30c1ed7f3dc6a577a7e4a5d1053732c10718f0de) · [单体系复测](../../tools/cpu_scf/grid_balance/solver.md)
+[工作区实现](../../source/source_hsolver/gvx_workspace.h) · [单元测试](../../source/source_hsolver/test/test_gvx_workspace.cpp) · [复数驱动说明](https://netlib.org/scalapack/explore-html/d7/dff/pzhegvx_8f_source.html#l00344) · [实数驱动说明](https://netlib.org/scalapack/explore-html/db/d5b/pdsygvx_8f_source.html#l00303)
 
 ## 逐模块审查
 
-[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 [`985dd60`](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d) 为基线，按 24 个主题列出性能优化与数值修正。下表保留各主题的原始提交。新增的[负载均衡、矩阵转换和对照脚本](cpu_optimization_review.md#格点优化的分项提交)可以逐项审查。部分接口由多个模块共用，编译和测试请使用 `main` 上的完整工程。仓库保留该版上游源码和测试数据，省略 GitHub Actions 工作流。
+[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 [`985dd60`](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d) 为基线。下表保留原始 24 个主题。编译测试请使用 `main` 的完整工程。仓库省略了 GitHub Actions 工作流。
+
+后续改动可单独审查，包括[积分分区与矩阵转换](cpu_optimization_review.md#格点优化的分项提交)和 ScaLAPACK 工作区复用（[主分支](https://github.com/memii-x/abacus-lcao-cpu-review/commit/b8374211ae10f2a8281ec0e76d450a4fb94c3d36) · [审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commit/30c1ed7f3dc6a577a7e4a5d1053732c10718f0de) · [实测](../../tools/cpu_scf/grid_balance/solver.md)）。
 
 | 模块 | 改动 | 提交 |
 |---|---|---|

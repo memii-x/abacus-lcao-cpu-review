@@ -1,18 +1,14 @@
 # ABACUS LCAO 公共模块的 CPU 优化
 
-本仓库整理了 ABACUS LCAO 公共模块的 CPU 优化，主要涉及实空间格点积分、FFT、矩阵运算和文件读写。
+本仓库基于 ABACUS `develop` 的 `ebc799131`，整理实空间格点积分、对角化、FFT 和矩阵运算等 CPU 优化。改动源于实时 TDDFT 计算，以下用常规 LCAO 自洽计算（SCF）评估。
 
-这些优化最初针对原子数较少、k 点采样较密的实时 TDDFT 计算。仓库按模块列出代码差异，并提供常规 SCF 对照算例，便于开发者核对数值结果、比较计算耗时，评估哪些改动适合合入 ABACUS 主线。
-
-代码基于 ABACUS `develop` 分支的 `ebc799131`。[main 分支](https://github.com/memii-x/abacus-lcao-cpu-review)提供完整的可编译工程。[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)按 24 个主题整理原始改动和后续修正，相关提交见[模块索引](docs/developers_guide/cpu_scf.md#逐模块审查)。
-
-[对角化实测](tools/cpu_scf/grid_balance/solver.md) · [单独测试负载均衡](tools/cpu_scf/grid_balance/README.md) · [按模块查看改动和评审建议](docs/developers_guide/cpu_optimization_review.md) · [编译与常规 SCF 测试](#测试方法)
+[编译与测试](#测试方法) · [按模块查看提交](docs/developers_guide/cpu_scf.md#逐模块审查) · [评审建议](docs/developers_guide/cpu_optimization_review.md)
 
 <a id="用自己的算例"></a>
 
 ## 启用方式
 
-可选优化默认关闭。使用现有算例时无需修改 `INPUT`，在提交脚本中启动 MPI 前设置以下环境变量即可。
+可选优化默认关闭。在启动 MPI 前设置以下环境变量，原有 `INPUT` 可以沿用。
 
 ```bash
 export ABACUS_CPU_SCF=on
@@ -20,68 +16,52 @@ export ABACUS_CPU_SCF=on
 
 ## ScaLAPACK 对角化
 
-一轮自洽中，如果某个 k 点的重正交工作区不足，求解器会扩容再算。现在它会在扩容成功后记住这个 k 点需要的额外空间，供后续迭代使用。每轮仍然求解新的矩阵。
+原程序每轮自洽都重新创建求解器，丢失了上轮的扩容记录。现在 `scalapack_gvx` 按 k 点记录所需的额外空间，每轮仍求解当前矩阵。
 
-实验室单机测试采用 64 原子的角区掺锗硅，4 个 MPI 进程，每进程 2 个线程，`kpar=2`。修复前后都开启 CPU 优化并沿用原积分分工。两版都经 14 轮自洽收敛，完成求力和电荷输出。
+**64 原子 Si₅₆Ge₈ 整次用时从 7.11 秒降至 5.45 秒，减少 23.4%。** 两版均用 14 轮收敛。Γ 点从每轮重试变为仅首轮重试，实际求解从 28 次降至 15 次。另一个 k 点仍求解 14 次。
 
-| 比较项 | 修复前 | 修复后 |
-|---|---:|---:|
-| Γ 点实际求解次数 | 28 | 15 |
-| 另一个 k 点实际求解次数 | 14 | 14 |
-| 整次平均用时 | 7.112 秒 | 5.451 秒 |
+两版均沿用原积分分工。上述结果取两对交换运行顺序的平均值。原本无需重试的算例没有这部分收益。
 
-**整次用时减少 23.36%，加速比为 1.305×。** 用时取两对正反序测试的平均值。次数来自另行观测，按每个 k 点的集体求解计数。这个算例原来每轮都需要重试，其他算例的收益取决于是否出现同类重试。
-
-[求解器改动](https://github.com/memii-x/abacus-lcao-cpu-review/commit/30c1ed7f3dc6a577a7e4a5d1053732c10718f0de) · [逐次计时、数值与复现方法](tools/cpu_scf/grid_balance/solver.md)
+[代码改动](https://github.com/memii-x/abacus-lcao-cpu-review/commit/b8374211ae10f2a8281ec0e76d450a4fb94c3d36) · [数值核对与复现](tools/cpu_scf/grid_balance/solver.md)
 
 <a id="建议先看格点积分"></a>
 
 ## 实空间格点积分
 
-### [轨道值复用](https://github.com/memii-x/abacus-lcao-cpu-review/commit/99005d97663fb21135fba62e75f041284768bb81)（`local`）
-
-当原子位置和积分网格保持不变时，程序缓存原子轨道在格点上的取值，供后续自洽迭代中的密度重建和局域势积分复用。电子密度和局域势仍逐轮更新。
+- **轨道值复用**　原子位置和网格不变时，各轮自洽可复用格点上的轨道值。电子密度和局域势仍逐轮更新。
+- **MPI 负载均衡**　程序比较各进程的积分工作量、矩阵转换和数据交换开销，再决定是否重新分配积分。FFT 分区保持不变。
 
 ### 单独评估 MPI 负载均衡
 
-原来每个进程在自己负责的 FFT 网格上做积分。一个进程如果分到很多轨道重叠的区域，就可能让其他进程等它。让空闲进程分担积分能减少等待，也可能增加矩阵副本和数据传输。程序会比较这些成本，预计有净收益才调整分工。FFT 仍计算完整网格。
+使用对角化修复前的同一程序，其他优化保持开启。箭头从固定原分工指向自动选择，取两对平均用时。
 
-**下面单独比较积分分工，使用对角化修复前的版本。** 两边使用同一个程序，其他可选优化都保持开启。箭头左边沿用原来的分工，右边由程序决定是否重新分配。
-
-| 三维算例 | 程序的决定 | 格点段用时（秒） | 整次用时（秒） |
+| 三维算例 | 自动选择 | 格点段（秒） | 整次（秒） |
 |---|---|---:|---:|
-| 分层硅锗 Si₃₂Ge₁₆ | 重新分配 | 1.615 → 1.200 | 6.362 → 5.906 |
-| 角区掺锗 Si₅₆Ge₈ | 保留原分工 | 1.025 → 1.040 | 7.080 → 7.269 |
+| 分层硅锗 Si₃₂Ge₁₆ | 重新分配 | 1.62 → 1.20 | 6.36 → 5.91 |
+| 角区掺锗 Si₅₆Ge₈ | 保留原分工 | 1.03 → 1.04 | 7.08 → 7.27 |
 
-分层硅锗两次都重新分配，格点段平均少用 25.70%，整次少用 7.16%。角区掺锗保留原分工，最初两对整次平均多用 2.68%。随后[同条件复测十对](tools/cpu_scf/grid_balance/README.md#doped-solver)，自动选择 7 次快、3 次慢，平均少用 0.52%。原来的变慢没有稳定重现，按运行波动记录。
+分层硅锗的格点段用时减少 25.7%，整次减少 7.2%。角区掺锗最初慢了 0.19 秒，[复测十对](tools/cpu_scf/grid_balance/README.md#doped-solver)有快有慢，按运行波动记录。
 
-时间为两次平均，第二次调换运行顺序。格点段计入密度重建、局域势积分及其矩阵转换和通信，在所有进程中取累计时间最长的一个。整次用时从启动 MPI 到程序退出，包含选择分区、对角化、求力和输出。
+格点段取各进程累计用时的最大值，含矩阵转换与通信。整次从 MPI 启动计至退出，包含求力和输出。
 
-[算例、逐次用时与复现命令](tools/cpu_scf/grid_balance/README.md) · [分项代码提交](docs/developers_guide/cpu_optimization_review.md#格点优化的分项提交) · [为什么会多花时间](docs/developers_guide/cpu_optimization_review.md#为什么负载均衡要单独测)
-
-### 在自己的算例上比较
-
-两次都设置 `ABACUS_CPU_SCF=on`，只改 `ABACUS_CPU_GRID_BALANCE`。设为 `off` 时沿用原分工，设为 `auto` 或不设置时由程序选择。自动模式下，在日志中查找 `CPU_GRID_BOX`，`active=1` 表示确实重新分配了积分，`active=0` 表示保留原分工。[分区方法与日志](docs/developers_guide/cpu_scf.md#积分分区与进程间通信)
+[单独测试负载均衡](tools/cpu_scf/grid_balance/README.md) · [分区判据与日志](docs/developers_guide/cpu_scf.md#积分分区与进程间通信)
 
 <a id="普通-scf-实测"></a>
 <a id="分项比较"></a>
 
 ## 常规 SCF 性能对照
 
-**以下是 32 原子算例的历史记录，用于比较多项优化的综合效果。** [上面的单项测试](tools/cpu_scf/grid_balance/README.md)另用两组三维算例。
+以下为 32 原子算例的[历史对照](tools/cpu_scf/bench32/README.md#参考数据)（`985dd60` → `7529b9e`），包含多项 CPU 优化，早于上述对角化修复。两例均用 4 个 MPI 进程，每进程 2 个线程，`kpar=2`。
 
-**测试对象为非自旋极化的单点 SCF（`calculation scf`、`nspin=1`）。** 两个算例均从原子电荷开始自洽，收敛后计算原子力并写出电荷存档。未计算应力、静态极化或实时响应，未输出位置矩阵和波函数。
-
-下表保留[基线版 `985dd60` 与优化版 `7529b9e` 的两轮平均用时](tools/cpu_scf/bench32/README.md#参考数据)，测试在 WSL 环境中完成。两版均使用 4 个 MPI 进程，每进程 2 个 OpenMP 线程，`kpar=2`。箭头两侧依次为基线版和优化版（`on`）的用时。
-
-| 32 原子算例 | 进程 0 格点用时 | 进程 0 格点加速比 | 整次用时 | 整体加速 |
+| 算例 | 进程 0 格点用时（秒） | 格点加速比 | 整次用时（秒） | 整体加速比 |
 |---|---:|---:|---:|---:|
-| 体相硅 | 5.970 → 4.965 秒 | 1.20× | 12.144 → 10.923 秒 | 1.11× |
-| 单层硅烯 | 6.225 → 2.690 秒 | 2.31× | 17.991 → 13.760 秒 | 1.31× |
+| 体相硅 | 5.97 → 4.97 | 1.20× | 12.14 → 10.92 | 1.11× |
+| 单层硅烯 | 6.23 → 2.69 | 2.31× | 17.99 → 13.76 | 1.31× |
 
-**计时范围**　格点积分用时取自 MPI 进程 0 的日志，为该进程密度重建和局域势积分的累计用时。重新分区会改变各进程承担的工作量，单个进程的计时不能代表整个并行阶段。整体加速比按 MPI 启动至进程退出的墙时计算，包含初始化、对角化、求力和文件读写。
+格点用时取自进程 0，不能代表其他进程。两例均计算力并写出电荷，只有单层硅烯重新分配了积分。
 
-单层硅烯的整体加速比 1.31× 反映多项优化的综合效果。两版采用相同的对角化算法，体相硅均经 13 轮自洽收敛，单层硅烯均为 19 轮。
+<details>
+<summary>后续分配策略复测与补充算例</summary>
 
 ### 更新计算任务分配策略后的复测
 
@@ -102,7 +82,12 @@ export ABACUS_CPU_SCF=on
 
 [偏移硅烯与金刚石的补充对照](tools/cpu_scf/bench32/README.md#分配策略的补充对照) · [逐进程计时](tools/cpu_scf/bench32/README.md#偏移硅烯的逐进程计时)
 
-## 两组 SCF 算例的覆盖范围
+</details>
+
+<a id="两组-scf-算例的覆盖范围"></a>
+
+<details>
+<summary>查看原始 24 个主题在两例中的执行情况</summary>
 
 下表对应原两轮对照（优化版 `7529b9e`）。[更新后的分区记录](tools/cpu_scf/bench32/README.md#分界层与空块)单独列出。
 
@@ -111,9 +96,6 @@ export ABACUS_CPU_SCF=on
 - **两例均执行的优化**包括轨道值复用、分批 FFT、节点内 FFT 转置、标量密度梯度配对、非局域投影和倒空间力相位复用。只有单层硅烯实际调整了积分分区。表中未单独测量各项 FFT 优化的加速比。
 - **其他计算类型**涉及不同的优化。例如，`nspin=4` 计算涉及旋量分布，非共线磁化梯度还可采用配对 FFT。静态 Berry 相位极化需单独进行 NSCF 计算并启用 `berry_phase`。跨离子步的缓存复用则需在结构优化或分子动力学等多步计算中评估。
 - **可选输出**中，`out_mat_r` 控制位置矩阵输出，`out_wfc_lcao` 控制 LCAO 波函数输出。位置算符建表还用于实时 TDDFT。采用混合规范（`td_stype=2`）或设置 `out_current=2` 时，程序会在[初始化阶段](source/source_lcao/module_rt/td_info.cpp)建立位置算符积分表，无需额外输出位置矩阵。
-
-<details>
-<summary>展开查看 24 个主题在体相硅和单层硅烯中的执行情况</summary>
 
 下表按[模块索引](docs/developers_guide/cpu_scf.md#逐模块审查)的顺序，依据 `7529b9e` 两轮 `on` 模式的输入、运行日志和相应的代码调用关系整理。各主题可能包含多条计算路径，表中仅列出本次实际涉及的部分。
 
@@ -153,9 +135,9 @@ export ABACUS_CPU_SCF=on
 
 ## 测试方法
 
-**只测负载均衡**时，按[三维算例说明](tools/cpu_scf/grid_balance/README.md#直接运行)编译当前版本一次即可。以下命令用于比较 32 原子算例的多项优化。
-
-在已安装[编译依赖](tools/cpu_scf/bench32/README.md#运行)的 Linux 单节点上执行以下命令。脚本从 Git 历史中提取[基线版](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d)，在新目录 `../cpu32` 中分别编译两个版本，核对总能、力和电荷。
+- [对角化修复](tools/cpu_scf/grid_balance/solver.md#用同一个算例复现)　固定输入和优化开关，分别构建修复前、后两个版本。
+- [MPI 负载均衡](tools/cpu_scf/grid_balance/README.md#直接运行)　只编译一次，切换 `ABACUS_CPU_GRID_BALANCE=off/auto`。
+- [32 原子综合对照](tools/cpu_scf/bench32/README.md#运行)　在装好依赖的 Linux 单节点执行以下命令。
 
 ```bash
 git clone https://github.com/memii-x/abacus-lcao-cpu-review.git
@@ -164,9 +146,7 @@ BUILD_JOBS=4 bash tools/cpu_scf/bench32.sh ../cpu32
 cat ../cpu32/results/summary.md
 ```
 
-测试脚本采用固定的并行布局，便于复现。实际计算可根据体系规模和硬件配置调整进程数与线程数。小规模验证可使用 [Si 和 CO 算例](docs/developers_guide/cpu_scf.md#快速编译与小算例验证)。
-
-[分项计时](tools/cpu_scf/bench32/README.md#各项用时) · [原 20 次运行记录](tools/cpu_scf/bench32/measured.csv) · [本次 4 次复测记录](tools/cpu_scf/bench32/workload.csv) · [运行日志说明](docs/developers_guide/cpu_scf.md#优化选项与运行日志)
+[Si 和 CO 小算例](docs/developers_guide/cpu_scf.md#快速编译与小算例验证) · [分项计时](tools/cpu_scf/bench32/README.md#各项用时) · [运行日志](docs/developers_guide/cpu_scf.md#优化选项与运行日志)
 
 ---
 
