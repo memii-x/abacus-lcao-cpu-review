@@ -4,9 +4,9 @@
 
 这些优化最初针对原子数较少、k 点采样较密的实时 TDDFT 计算。仓库按模块列出代码差异，并提供常规 SCF 对照算例，便于开发者核对数值结果、比较计算耗时，评估哪些改动适合合入 ABACUS 主线。
 
-代码基于 ABACUS `develop` 分支的 `ebc799131`。[main 分支](https://github.com/memii-x/abacus-lcao-cpu-review)提供完整的可编译工程。[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)将改动拆分为 24 个主题，相关提交及后续修正见[模块索引](docs/developers_guide/cpu_scf.md#逐模块审查)。
+代码基于 ABACUS `develop` 分支的 `ebc799131`。[main 分支](https://github.com/memii-x/abacus-lcao-cpu-review)提供完整的可编译工程。[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)按 24 个主题整理原始改动和后续修正，相关提交见[模块索引](docs/developers_guide/cpu_scf.md#逐模块审查)。
 
-本地候选分支 `cpu-grid-choice` 补充了[24 项改动的适用条件与评审建议](docs/developers_guide/cpu_optimization_review.md)。分支中的新增代码和测试可按该页的提交顺序审查。下文保留各历史版本的实测结果。
+[单独测试负载均衡](tools/cpu_scf/grid_balance/README.md) · [按模块查看改动和评审建议](docs/developers_guide/cpu_optimization_review.md) · [编译与常规 SCF 测试](#测试方法)
 
 <a id="用自己的算例"></a>
 
@@ -26,18 +26,22 @@ export ABACUS_CPU_SCF=on
 
 当原子位置和积分网格保持不变时，程序缓存原子轨道在格点上的取值，供后续自洽迭代中的密度重建和局域势积分复用。电子密度和局域势仍逐轮更新。
 
-### [MPI 积分负载均衡](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a)（`boxes`）
+### 单独评估 MPI 负载均衡
 
-程序将原分区、矩形分区和分界层按列划分的方案放在一起比较。除各进程的积分计算量，还考虑局部矩阵副本、索引转换和场与密度的传输。FFT 仍然使用原来的完整网格。
+原来每个进程在自己负责的 FFT 网格上做积分。一个进程如果分到很多轨道重叠的区域，就可能让其他进程等它。让空闲进程分担积分能减少等待，也可能增加矩阵副本和数据传输。程序会比较这些成本，预计有净收益才调整分工。FFT 仍计算完整网格。
 
-以单层硅烯为例，原分区将网格点均分给 4 个 MPI 进程，其中 2 个进程仅覆盖真空区域。重新分区后，4 个进程均参与积分。下方历史对照中的体相硅保留了原分区，当前候选在相同输入下选用矩形分区。可从[一次 SCF 的普通日志导出分区和交换表](tools/cpu_scf/bench32/README.md#查看自己的积分分区)。具体分工可查阅[积分分区与进程间通信](docs/developers_guide/cpu_scf.md#积分分区与进程间通信)。
+[两个三维硅锗算例](tools/cpu_scf/grid_balance/README.md)只改变是否允许重新分配积分，其他可选优化都保持开启。脚本分别统计各进程的格点段耗时和整次用时，保留每次对照的结果。[分项代码提交](docs/developers_guide/cpu_optimization_review.md#格点优化的分项提交) · [为什么会多花时间](docs/developers_guide/cpu_optimization_review.md#为什么负载均衡要单独测)
 
-将 `ABACUS_CPU_SCF` 设为 `local` 或 `boxes` 可分别测试上述两项优化。
+### 在自己的算例上比较
+
+两次都设置 `ABACUS_CPU_SCF=on`，只改 `ABACUS_CPU_GRID_BALANCE`。设为 `off` 时沿用原分工，设为 `auto` 或不设置时由程序选择。自动模式下，在日志中查找 `CPU_GRID_BOX`，`active=1` 表示确实重新分配了积分，`active=0` 表示保留原分工。[分区方法与日志](docs/developers_guide/cpu_scf.md#积分分区与进程间通信)
 
 <a id="普通-scf-实测"></a>
 <a id="分项比较"></a>
 
 ## 常规 SCF 性能对照
+
+**以下是 32 原子算例的历史记录，用于比较多项优化的综合效果。** [上面的单项测试](tools/cpu_scf/grid_balance/README.md)另用两组三维算例。
 
 **测试对象为非自旋极化的单点 SCF（`calculation scf`、`nspin=1`）。** 两个算例均从原子电荷开始自洽，收敛后计算原子力并写出电荷存档。未计算应力、静态极化或实时响应，未输出位置矩阵和波函数。
 
@@ -54,7 +58,7 @@ export ABACUS_CPU_SCF=on
 
 ### 更新计算任务分配策略后的复测
 
-本次调整了 MPI 积分分区的代价估算、本地一维 FFT 的批宽、倒空间力的相位复用条件和芯电荷力的线程数。下表比较[调整前](https://github.com/memii-x/abacus-lcao-cpu-review/tree/2a79f01d006ec5c41a477728bf5b429e67fd850f)与[调整后](https://github.com/memii-x/abacus-lcao-cpu-review/tree/ffbcfbea086bf33e656a2cfa5d4d9dbec82e803f)的两个版本，均设置 `ABACUS_CPU_SCF=on`，沿用上述输入与并行配置，每版每例各运行一次。
+该次调整了 MPI 积分分区的代价估算、本地一维 FFT 的批宽、倒空间力的相位复用条件和芯电荷力的线程数。下表比较[调整前](https://github.com/memii-x/abacus-lcao-cpu-review/tree/2a79f01d006ec5c41a477728bf5b429e67fd850f)与[调整后](https://github.com/memii-x/abacus-lcao-cpu-review/tree/ffbcfbea086bf33e656a2cfa5d4d9dbec82e803f)的两个版本，均设置 `ABACUS_CPU_SCF=on`，沿用上述输入与并行配置，每版每例各运行一次。
 
 | 32 原子算例 | 进程 0 格点用时（秒） | 整次用时（秒） | 自洽轮数 |
 |---|---:|---:|---:|
@@ -69,7 +73,7 @@ export ABACUS_CPU_SCF=on
 
 原单层硅烯算例中，两种判据均触发了重分区。为比较判据的差异，补充测试将硅烯层沿 z 方向整体平移，并改用 2 个 MPI 进程、每进程 4 个线程。在这一配置下，仅新版触发重分区，两轮平均墙时缩短 3.11%。实际收益还取决于层在晶胞中的位置、轨道分布及并行布局。现有算例不足以估计二维材料的典型提速幅度。
 
-[偏移硅烯与金刚石的补充对照](tools/cpu_scf/bench32/README.md#分配策略的补充对照) · [逐进程计时与交互图](tools/cpu_scf/bench32/README.md#偏移硅烯的逐进程计时)
+[偏移硅烯与金刚石的补充对照](tools/cpu_scf/bench32/README.md#分配策略的补充对照) · [逐进程计时](tools/cpu_scf/bench32/README.md#偏移硅烯的逐进程计时)
 
 ## 两组 SCF 算例的覆盖范围
 
@@ -121,6 +125,8 @@ export ABACUS_CPU_SCF=on
 <a id="快速编译与小算例验证"></a>
 
 ## 测试方法
+
+**只测负载均衡**时，按[三维算例说明](tools/cpu_scf/grid_balance/README.md#直接运行)编译当前版本一次即可。以下命令用于比较 32 原子算例的多项优化。
 
 在已安装[编译依赖](tools/cpu_scf/bench32/README.md#运行)的 Linux 单节点上执行以下命令。脚本从 Git 历史中提取[基线版](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d)，在新目录 `../cpu32` 中分别编译两个版本，核对总能、力和电荷。
 

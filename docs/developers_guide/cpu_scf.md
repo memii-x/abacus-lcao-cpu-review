@@ -2,7 +2,7 @@
 
 [各项收益和评审建议](cpu_optimization_review.md) · [SCF 性能对照](../../README.md#常规-scf-性能对照) · [模块与提交索引](#逐模块审查) · [小算例验证](#快速编译与小算例验证) · [性能测试方法](../../tools/cpu_scf/bench32/README.md)
 
-格点积分优化分别减少进程内的重复计算（`local`）和进程间的负载差异（`boxes`）。两项优化共用轨道覆盖范围的判断逻辑，但可独立启用。
+格点积分优化分别减少进程内的重复计算（`local`）和进程间的负载差异（`boxes`）。这两项可以独立启用。要测负载均衡在其他优化已经开启时还能省多少时间，请看[只改变积分分工的三维对照](../../tools/cpu_scf/grid_balance/README.md)。
 
 <a id="哪些量可以复用"></a>
 
@@ -22,7 +22,7 @@
 
 ## 积分分区与进程间通信
 
-网格点均匀分布时，各进程负责的轨道对数量仍可能相差较大。例如，[单层硅烯](../../tools/cpu_scf/bench32/sheet32)的 4 个进程均参与 FFT，其中 2 个进程原本只覆盖真空区域，没有轨道积分任务。
+FFT 把空间切成若干层。默认每个进程也负责自己那几层的积分，省去了交接局域势和密度的步骤。网格点均匀分布时，各进程负责的轨道对数量仍可能相差较大。例如，[单层硅烯](../../tools/cpu_scf/bench32/sheet32)的 4 个进程均参与 FFT，其中 2 个进程原本只覆盖真空区域，没有轨道积分任务。
 
 程序保留原有的 FFT 分区，在网格初始化时单独确定积分分区。保留原分区与调整分区都可以减少局部矩阵的存储量。若两原子的相应周期像从未出现在同一个本地网格块中，该进程就无须收发这对周期像的矩阵块。[支撑范围检查](../../source/source_hamilt/module_gint/grid_support.h)按两个像的平移矢量之差匹配，作用于积分用的局部矩阵，求解器的矩阵仍然完整。
 
@@ -67,9 +67,16 @@
 
 表中的“开”表示程序根据实际计算条件判断是否采用该项优化。`local`、`boxes` 和 `on` 均按原子种类并行判断轨道覆盖范围，并在确定覆盖关系后提前结束扫描。
 
-日志中，`CPU_GRID_BOX` 的 `active=0` 表示保留原分区，`CPU_GRID_CALL density=panels` 表示密度重建使用了缓存的轨道值。
+**单独评估负载均衡**时，两次都设置 `ABACUS_CPU_SCF=on`。其他 CPU 优化条件保持相同，只改变下面一项。
 
-按[首页测试方法](../../README.md#测试方法)完成计算后，可用以下命令提取第一轮测试的分区和缓存记录。
+| `ABACUS_CPU_GRID_BALANCE` | 积分工作由谁负责 | 如何核对 |
+|---|---|---|
+| `off` | 沿用 FFT 分给各进程的网格，跳过分区搜索 | MPI 日志出现 `CPU_GRID balance=off reason=fixed_by_user` |
+| `auto` 或未设置 | 程序比较成本，决定是否重新分工 | `CPU_GRID_BOX` 的 `active=1` 表示实际调整，`active=0` 表示仍按原分区积分 |
+
+该变量只接受小写 `off` 作为禁止重分区的指令，不能单独开启优化。在 MPI 判断可行性时，只要有一个进程不参加，整个通信域都保持原有分区。固定分工仍然允许轨道复用、局部矩阵裁剪和矩阵转换优化。可从 `CPU_GRID_CALL density=panels` 核实密度重建是否使用缓存。比较 `local` 和 `on` 时还会改变 FFT、投影等其他模块的开关。
+
+按[首页的 32 原子测试方法](../../README.md#测试方法)完成计算后，可用以下命令提取第一轮测试的分区和缓存记录。
 
 ```bash
 grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/si32/on/run.log | head
@@ -103,16 +110,16 @@ grep -hE 'CPU_GRID_BOX |CPU_GRID_CALL |CPU_GRID balance=' ../cpu32/results/r1/sh
 
 `CPU_GRID_BOX` 的 `old_work` 和 `new_work` 是轨道对工作量的估计值。判断重分区效果时，应结合各进程的计算和通信耗时，并以相同输入、相同布局下的整次墙时评估实际收益。原先负载较轻的进程在重分区后承担了更多任务，其局部计算用时可能增加，等待其他进程的时间则可能缩短。
 
-[分配策略的补充对照](../../tools/cpu_scf/bench32/README.md#分配策略的补充对照) · [逐进程计时与交互图](../../tools/cpu_scf/bench32/README.md#偏移硅烯的逐进程计时)
+[分配策略的补充对照](../../tools/cpu_scf/bench32/README.md#分配策略的补充对照) · [逐进程计时](../../tools/cpu_scf/bench32/README.md#偏移硅烯的逐进程计时)
 
 ## 逐模块审查
 
-[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 [`985dd60`](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d) 为基线，按 24 个主题列出性能优化与数值修正。相关的后续修正与原提交列在同一行。部分接口由多个模块共用，编译和测试请使用 `main` 上的完整工程。仓库保留该版上游源码和测试数据，省略 GitHub Actions 工作流。
+[审阅分支](https://github.com/memii-x/abacus-lcao-cpu-review/commits/review/cpu-by-module)以 [`985dd60`](https://github.com/memii-x/abacus-lcao-cpu-review/commit/985dd60a2881f8fd6b14379b3621e82253828e0d) 为基线，按 24 个主题列出性能优化与数值修正。下表保留各主题的原始提交。新增的[负载均衡、矩阵转换和对照脚本](cpu_optimization_review.md#格点优化的分项提交)可以逐项审查。部分接口由多个模块共用，编译和测试请使用 `main` 上的完整工程。仓库保留该版上游源码和测试数据，省略 GitHub Actions 工作流。
 
 | 模块 | 改动 | 提交 |
 |---|---|---|
-| 格点积分 | 在同一结构下复用轨道值，用局部矩阵乘法计算密度和势矩阵 | [99005d97](https://github.com/memii-x/abacus-lcao-cpu-review/commit/99005d97663fb21135fba62e75f041284768bb81) |
-| 格点积分 | 按轨道对的数量划分积分区域，负责积分的进程与 FFT 进程交换数据 | [4178e176](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a) · [计入打包与通信开销](https://github.com/memii-x/abacus-lcao-cpu-review/commit/40527ca246d6456b6cb4442a840617666f76f0b5) |
+| 格点积分 | 在同一结构下复用轨道值，用局部矩阵乘法计算密度和势矩阵 | [99005d97](https://github.com/memii-x/abacus-lcao-cpu-review/commit/99005d97663fb21135fba62e75f041284768bb81) · [局部矩阵](https://github.com/memii-x/abacus-lcao-cpu-review/commit/e0c107f07053be56184248b44d1836647491b7cf) |
+| 格点积分 | 按轨道对的数量划分积分区域，负责积分的进程与 FFT 进程交换数据 | [4178e176](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4178e176813a820f4112b7c375fa1a8bb0bb8f5a) · [计入打包与通信开销](https://github.com/memii-x/abacus-lcao-cpu-review/commit/40527ca246d6456b6cb4442a840617666f76f0b5) · [工作量与成本](https://github.com/memii-x/abacus-lcao-cpu-review/commit/4f7959e003869398fa13e4bc4e4e5dd4507a7336) · [分区与交换](https://github.com/memii-x/abacus-lcao-cpu-review/commit/bd1cf34db3b83290678853285936cb8f766f813d) · [单独对照](https://github.com/memii-x/abacus-lcao-cpu-review/commit/d736135fe767b1881a699d5d056f66a2d27fba41) |
 | 格点积分 | 对倒空间的 G² 分组，并按网格尺寸选择积分块大小 | [ebcf38a4](https://github.com/memii-x/abacus-lcao-cpu-review/commit/ebcf38a4c94e923c7a2d3a1138c5ff19bbcfe787) · [分块成本相同时保留原块](https://github.com/memii-x/abacus-lcao-cpu-review/commit/92cb98d2b14098ce684a1c84511ab4912c6da2b8) |
 | 格点积分 | 按自旋分量处理密度矩阵，调整格点求力和输出时的数据传递 | [d7f3b8c5](https://github.com/memii-x/abacus-lcao-cpu-review/commit/d7f3b8c5841ff153f95572aa0d90f041747820d0) |
 | 格点积分 | 为 KS 计算、实空间波函数和分波电荷准备对应的网格 | [8ac512fb](https://github.com/memii-x/abacus-lcao-cpu-review/commit/8ac512fbad5cdc69694264124ae5f547e2b2b995) |
