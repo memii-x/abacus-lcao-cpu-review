@@ -153,7 +153,7 @@ int blacs_grid_size(const int* const desc)
                                  + std::to_string(__LINE__));
 }
 
-    lwork = work[0];
+    lwork = reorth_.size(work[0], this->nlocal);
     work.resize(std::max(lwork,3), 0);
     liwork = iwork[0];
     iwork.resize(liwork, 0);
@@ -285,7 +285,7 @@ int blacs_grid_size(const int* const desc)
 
     lwork = work[0].real();
     work.resize(lwork, 0);
-    lrwork = rwork[0] + this->degeneracy_max * this->nlocal;
+    lrwork = reorth_.size(rwork[0], this->nlocal);
     int maxlrwork = std::max(lrwork,3);
     rwork.resize(maxlrwork, 0);
     liwork = iwork[0];
@@ -394,6 +394,7 @@ int blacs_grid_size(const int* const desc)
 
     if (info == 0)
     {
+        reorth_.accept();
         return;
     }
     else if (info < 0)
@@ -416,22 +417,11 @@ int blacs_grid_size(const int* const desc)
     }
     else if (info / 2 % 2)
     {
-        int degeneracy_need = 0;
-        // `vec` is iclustr, sized 2*NPROW*NPCOL by the caller
-        for (std::size_t irank = 0; 2 * irank + 1 < vec.size(); ++irank) {
-            degeneracy_need = std::max(degeneracy_need, vec[2 * irank + 1] - vec[2 * irank]);
-        }
-        if (degeneracy_need <= this->degeneracy_max)
+        if (info != 2)
         {
-            throw std::runtime_error(
-                str_info_FILE + "degeneracy_need = " + ModuleBase::GlobalFunc::TO_STRING(degeneracy_need) + ".\n"
-                + "degeneracy_saved = " + ModuleBase::GlobalFunc::TO_STRING(this->degeneracy_max) + ".\n");
+            throw std::runtime_error(str_info_FILE);
         }
-        else
-        {
-            this->degeneracy_max = degeneracy_need;
-            return;
-        }
+        reorth_.grow(vec, nlocal);
     }
     else if (info / 4 % 2)
     {

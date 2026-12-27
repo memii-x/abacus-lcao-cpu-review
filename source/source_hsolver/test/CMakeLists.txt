@@ -93,6 +93,10 @@ if (ENABLE_MPI)
   )
 
   if(ENABLE_LCAO)
+    AddTest(
+      TARGET MODULE_HSOLVER_gvx_workspace
+      SOURCES test_gvx_workspace.cpp
+    )
     if(TARGET ELPA::ELPA)
     AddTest(
       TARGET MODULE_HSOLVER_LCAO

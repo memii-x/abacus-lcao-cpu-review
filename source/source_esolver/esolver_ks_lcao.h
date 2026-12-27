@@ -2,6 +2,7 @@
 #define ESOLVER_KS_LCAO_H
 
 #include "esolver_ks.h"
+#include "source_hsolver/gvx_workspace.h"
 #include "source_hamilt/module_xc/exx_info.h" // LCAO owns full Exx_Info
 #include "source_cell/record_adj.h" // adjacent atoms
 #include "source_basis/module_nao/two_center_bundle.h" // nao basis
@@ -101,6 +102,7 @@ class ESolver_KS_LCAO : public ESolver_KS
     bool have_force = false;
     
     GintPrecisionController gint_precision_controller_;
+    hsolver::GvxWorkspace gvx_workspace_;
 };
 } // namespace ModuleESolver
 #endif

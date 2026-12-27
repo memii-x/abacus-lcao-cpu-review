@@ -10,6 +10,7 @@
 
 namespace hsolver
 {
+class GvxWorkspace;
 
 template <typename TK>
 class HSolverLCAO
@@ -37,17 +38,30 @@ class HSolverLCAO
                const double omega, // current cell volume (ucell.omega), NOT rhopw->omega
 			   const bool skip_charge);
 
+    // The caller owns the successful workspace estimates across SCF iterations.
+    void solve(HSMatrix<TK>& hs,
+               psi::Psi<TK>& psi,
+               elecstate::ElecState* pes,
+               module_dm::DensityMatrix<TK, double>& dm,
+               Charge& chr,
+               int nspin,
+               double omega,
+               bool skip_charge,
+               GvxWorkspace& workspace);
+
   private:
     void hamiltSolvePsiK(ModuleBase::MatrixBlock<TK>& hk,
                          ModuleBase::MatrixBlock<TK>& sk,
                          psi::Psi<TK>& psi,
-                         double* eigenvalue); // for kpar_lcao == 1
+                         double* eigenvalue,
+                         int* reorth_columns); // for kpar_lcao == 1
 
     void parakSolve(HSMatrix<TK>& hs,
                     psi::Psi<TK>& psi,
                     elecstate::ElecState* pes,
                     const int kpar,
-                    const int nspin); // for kpar_lcao > 1
+                    const int nspin,
+                    GvxWorkspace& workspace); // for kpar_lcao > 1
 
     // The solving algorithm using cusolver is different from others, so a separate function is needed
     void parakSolve_cusolver(HSMatrix<TK>& hs,
